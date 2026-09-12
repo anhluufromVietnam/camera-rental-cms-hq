@@ -29,6 +29,8 @@ interface CameraType {
   dailyRate: number
   sixHoursRate: number
   fullDayRate: number
+    threeDaysRate?: number  // Thêm mới
+      fiveDaysRate?: number   // Thêm mới
   isBooked: boolean
   available: number
   description: string
@@ -175,38 +177,55 @@ export function PublicBooking() {
     return () => unsubscribe()
   }, [])
 
-  // Filter available cameras based on selected dates and times (modified)
-  useEffect(() => {
-    if (!bookingForm.startDate || !bookingForm.endDate || !bookingForm.startTime || !bookingForm.endTime) {
-      setAvailableCameras([])
-      return
-    }
+    // Filter available cameras dựa trên thời gian tuyệt đối
+    useEffect(() => {
+      // 1. Kiểm tra đầu vào: Phải có đủ ngày và giờ mới tính toán
+      if (!bookingForm.startDate || !bookingForm.endDate || !bookingForm.startTime || !bookingForm.endTime) {
+        setAvailableCameras([]);
+        return;
+      }
 
-    const selectedStart = normalizeDate(bookingForm.startDate)
-    const selectedEnd = normalizeDate(bookingForm.endDate)
-    const selectedStartTime = bookingForm.startTime
-    const selectedEndTime = bookingForm.endTime
+      // 2. Tạo mốc thời gian tuyệt đối cho lựa chọn hiện tại
+      const [sh, sm] = bookingForm.startTime.split(":").map(Number);
+      const selectedStartFull = new Date(bookingForm.startDate);
+      selectedStartFull.setHours(sh, sm, 0, 0);
 
-    const filtered = cameras.filter((camera) => {
-      const periods = bookedPeriodsByCamera[camera.id] || []
-      const hasOverlap = periods.some((period) => {
-        const pStart = normalizeDate(period.startDate)
-        const pEnd = normalizeDate(period.endDate)
+      const [eh, em] = bookingForm.endTime.split(":").map(Number);
+      const selectedEndFull = new Date(bookingForm.endDate);
+      selectedEndFull.setHours(eh, em, 0, 0);
 
-        if (selectedEnd < pStart || selectedStart > pEnd) return false // No date overlap
+      // Chặn trường hợp giờ trả trước giờ nhận
+      if (selectedEndFull <= selectedStartFull) {
+        setAvailableCameras([]);
+        return;
+      }
 
-        // If multi-day or different days, consider overlap
-        if (!isSameDay(selectedStart, selectedEnd) || !isSameDay(pStart, pEnd)) return true
+      // 3. Lọc danh sách máy
+      const filtered = cameras.filter((camera) => {
+        // Nếu máy không ở trạng thái Active hoặc bị đánh dấu bảo trì thì loại bỏ ngay
+        if (camera.status !== "active" || camera.available !== 1) return false;
 
-        // Same day: check times
-        return timesOverlap(period.startTime, period.endTime, selectedStartTime, selectedEndTime)
-      })
+        const periods = bookedPeriodsByCamera[camera.id] || [];
+        
+        // Kiểm tra xem máy này có bị trùng lịch vào bất kỳ khoảng thời gian nào đã đặt không
+        const hasCollision = periods.some((period) => {
+          const pStart = new Date(period.startDate);
+          const [psh, psm] = period.startTime.split(":").map(Number);
+          pStart.setHours(psh, psm, 0, 0);
 
-      return !hasOverlap
-    })
+          const pEnd = new Date(period.endDate);
+          const [peh, pem] = period.endTime.split(":").map(Number);
+          pEnd.setHours(peh, pem, 0, 0);
 
-    setAvailableCameras(filtered)
-  }, [bookingForm.startDate, bookingForm.endDate, bookingForm.startTime, bookingForm.endTime, cameras, bookedPeriodsByCamera])
+          // Công thức va chạm: (Bắt đầu A < Kết thúc B) VÀ (Kết thúc A > Bắt đầu B)
+          return selectedStartFull < pEnd && selectedEndFull > pStart;
+        });
+
+        return !hasCollision;
+      });
+
+      setAvailableCameras(filtered);
+    }, [bookingForm.startDate, bookingForm.endDate, bookingForm.startTime, bookingForm.endTime, cameras, bookedPeriodsByCamera]);
 
   const handleCameraSelect = (camera: CameraType) => {
     setSelectedCamera(camera)
@@ -287,6 +306,7 @@ export function PublicBooking() {
     }
 
     setIsConfirmSubmitting(true)
+      const pricing = getPricingInfo(); // Lấy thông tin giá mới nhất
 
     try {
       const newBooking = {
@@ -299,9 +319,10 @@ export function PublicBooking() {
         endDate: format(bookingForm.endDate, "yyyy-MM-dd"),
         startTime: bookingForm.startTime || "",
         endTime: bookingForm.endTime || "",
-        totalDays: calculateTotalDays(),
-        dailyRate: getPricingInfo().rate,
-        totalAmount: calculateTotalAmount(),
+          totalDays: calculateTotalDays(),
+                dailyRate: pricing.rate, // Lưu mức giá áp dụng
+                totalAmount: pricing.total, // Tổng tiền cuối cùng
+                priceLabel: pricing.label, // (Tùy chọn)
         status: "pending",
         createdAt: new Date().toISOString(),
         notes: bookingForm.notes,
@@ -313,11 +334,11 @@ export function PublicBooking() {
       resetForm()
       setTimeout(() => {
         // Thử mở Instagram App trước
-        window.location.href = "instagram://user?username=chupchoet.digicam";
+        window.location.href = "instagram://user?username=chupchoetdigicam";
 
         // Sau 600ms nếu không có app → fallback sang web
         setTimeout(() => {
-          window.location.href = "https://www.instagram.com/chupchoet.digicam/";
+          window.location.href = "https://www.instagram.com/chupchoetdigicam/";
         }, 600);
       }, 1200)
     } catch (err) {
@@ -425,22 +446,20 @@ export function PublicBooking() {
     setStepError("")
   }
 
-  const calculateTotalDays = () => {
-    if (
-      !bookingForm.startDate ||
-      !bookingForm.endDate ||
-      !bookingForm.startTime ||
-      !bookingForm.endTime
-    ) {
-      return 0
-    }
+    const calculateTotalDays = () => {
+      if (!bookingForm.startDate || !bookingForm.endDate) return 0;
 
-    const diffDate = Math.ceil(
-      (normalizeDate(bookingForm.endDate).getTime() - normalizeDate(bookingForm.startDate).getTime()) /
-      (1000 * 60 * 60 * 24)
-    ) + 1
-    return diffDate
-  }
+      // Tính số ngày chênh lệch (vắt qua ngày)
+      // Ví dụ: Nhận 25/10, Trả 25/10 => 1 ngày
+      // Nhận 25/10, Trả 26/10 => 2 ngày
+      const start = new Date(bookingForm.startDate);
+      const end = new Date(bookingForm.endDate);
+      
+      const diffTime = end.getTime() - start.getTime();
+      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1;
+      
+      return diffDays;
+    };
 
   const calculateTotalHours = () => {
     if (
@@ -468,32 +487,47 @@ export function PublicBooking() {
     const diffHours = (endDateTime.getTime() - startDateTime.getTime()) / (1000 * 60 * 60)
     return diffHours
   }
+    const getPricingInfo = () => {
+      const hours = calculateTotalHours();
+      if (!hours || hours <= 0 || !selectedCamera) {
+        return { rate: 0, label: "", total: 0 };
+      }
 
-  const getPricingInfo = () => {
-    const hours = calculateTotalHours()
-    if (hours === null || hours === undefined || hours === 0 || !selectedCamera) {
-      return { rate: 0, label: "", total: 0 }
-    }
-    let rate: number
-    let label: string
+      let total = 0;
+      let label = "";
+      let rate = 0;
 
-    if (hours > 6 && selectedCamera.fullDayRate > 0) {
-      rate = selectedCamera.fullDayRate
-      label = "1 ngày trở lên"
-    } else {
-      rate = selectedCamera.sixHoursRate || 0
-      label = "Trong ngày"
-    }
+      // Tính số ngày (làm tròn lên)
+      const days = Math.ceil(hours / 24);
 
-    const days = Math.ceil(hours / 24)
-    const total = days * rate
+      if (hours <= 6) {
+        // Gói 6 giờ: Nếu không có giá 6h thì lấy giá ngày
+        rate = selectedCamera.sixHoursRate || selectedCamera.fullDayRate;
+        label = "Gói 6 tiếng";
+        total = rate;
+      } else if (days < 3) {
+        // Gói theo ngày (1-2 ngày)
+        rate = selectedCamera.fullDayRate;
+        label = "Giá theo ngày";
+        total = calculateTotalDays() * rate;
+      } else if (days >= 3 && days < 5) {
+        // Gói 3 ngày: Nếu không có giá 3 ngày thì dùng giá ngày
+        rate = selectedCamera.threeDaysRate || selectedCamera.fullDayRate;
+        label = "Gói 3 ngày";
+        total = calculateTotalDays() * rate;
+      } else {
+        // Gói 5 ngày trở lên: Ưu tiên giá 5 ngày -> 3 ngày -> ngày
+        rate = selectedCamera.fiveDaysRate || selectedCamera.threeDaysRate || selectedCamera.fullDayRate;
+        label = "Gói 5 ngày+";
+        total = calculateTotalDays() * rate;
+      }
 
-    return { rate, label, total }
-  }
+      return { rate, label, total };
+    };
 
-  const calculateTotalAmount = () => {
-    return getPricingInfo().total
-  }
+    const calculateTotalAmount = () => {
+      return getPricingInfo().total;
+    };
 
   return (
     <div className="space-y-8 px-4 sm:px-6 md:px-8">
@@ -887,23 +921,47 @@ export function PublicBooking() {
                                 </div>
                               </CardHeader>
 
-                              <CardContent className="space-y-3 flex-1">
-                                <div className="flex items-center justify-between">
-                                  <Label className="text-sm font-medium">Loại máy</Label>
-                                  <Badge variant="secondary">{camera.category}</Badge>
-                                </div>
+                                  <CardContent className="space-y-3 flex-1">
+                                    <div className="flex items-center justify-between">
+                                      <Label className="text-sm font-medium">Loại máy</Label>
+                                      <Badge variant="secondary">{camera.category}</Badge>
+                                    </div>
 
-                                <div className="grid grid-cols-2 gap-2 pt-2">
-                                   <div className="bg-muted/50 p-2 rounded text-center">
-                                      <p className="text-[10px] font-bold text-muted-foreground uppercase">6 Tiếng</p>
-                                      <p className="text-sm font-bold">{camera.sixHoursRate?.toLocaleString("vi-VN")}đ</p>
-                                   </div>
-                                   <div className="bg-primary/5 p-2 rounded text-center border border-primary/10">
-                                      <p className="text-[10px] font-bold text-primary uppercase">Cả Ngày</p>
-                                      <p className="text-sm font-bold text-primary">{camera.fullDayRate?.toLocaleString("vi-VN")}đ</p>
-                                   </div>
-                                </div>
-                              </CardContent>
+                                    {/* Bảng giá 4 cột cho các gói thời gian */}
+                                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 pt-2">
+                                      {/* Gói 6 Tiếng */}
+                                      <div className="bg-muted/50 p-2 rounded text-center">
+                                        <p className="text-[9px] font-bold text-muted-foreground uppercase">6 Tiếng</p>
+                                        <p className="text-xs font-bold">
+                                          {(camera.sixHoursRate || camera.fullDayRate).toLocaleString("vi-VN")}đ
+                                        </p>
+                                      </div>
+
+                                      {/* Gói 1 Ngày */}
+                                      <div className="bg-primary/5 p-2 rounded text-center border border-primary/10">
+                                        <p className="text-[9px] font-bold text-primary uppercase">1 Ngày</p>
+                                        <p className="text-xs font-bold text-primary">
+                                          {camera.fullDayRate.toLocaleString("vi-VN")}đ
+                                        </p>
+                                      </div>
+
+                                      {/* Gói 3 Ngày */}
+                                      <div className="bg-muted/50 p-2 rounded text-center">
+                                        <p className="text-[9px] font-bold text-muted-foreground uppercase">3 Ngày+</p>
+                                        <p className="text-xs font-bold">
+                                          {(camera.threeDaysRate || camera.fullDayRate).toLocaleString("vi-VN")}đ
+                                        </p>
+                                      </div>
+
+                                      {/* Gói 5 Ngày */}
+                                      <div className="bg-muted/50 p-2 rounded text-center">
+                                        <p className="text-[9px] font-bold text-muted-foreground uppercase">5 Ngày+</p>
+                                        <p className="text-xs font-bold">
+                                          {(camera.fiveDaysRate || camera.threeDaysRate || camera.fullDayRate).toLocaleString("vi-VN")}đ
+                                        </p>
+                                      </div>
+                                    </div>
+                                  </CardContent>
 
                               <div className="p-4 pt-0">
                                 <Button
@@ -979,22 +1037,36 @@ export function PublicBooking() {
                 {phoneError && <p className="text-sm text-red-500">{phoneError}</p>}
               </div>
 
-              {/* Email */}
-              <div className="space-y-2 sm:col-span-2">
-                <Label htmlFor="email" className="text-sm font-medium">
-                  Email *
-                </Label>
-                <Input
-                  id="email"
-                  type="email"
-                  value={bookingForm.customerEmail}
-                  onChange={(e) =>
-                    setBookingForm((prev) => ({ ...prev, customerEmail: e.target.value }))
-                  }
-                  placeholder="Nhập địa chỉ email"
-                />
-              </div>
-
+                              {/* Email */}
+                              <div className="space-y-2 sm:col-span-2">
+                                <Label
+                                  htmlFor="email"
+                                  className="text-sm font-black uppercase"
+                                  style={{
+                                    animation: 'blinkRedBlack 0.8s infinite'
+                                  }}
+                                >
+                                  ⚠️ Tài khoản Instagram *
+                                  
+                                  <style>{`
+                                    @keyframes blinkRedBlack {
+                                      0%, 100% { color: black; }
+                                      50% { color: red; }
+                                    }
+                                  `}</style>
+                                </Label>
+                                
+                                <Input
+                                  id="email"
+                                  type="email"
+                                  value={bookingForm.customerEmail}
+                                  onChange={(e) =>
+                                    setBookingForm((prev) => ({ ...prev, customerEmail: e.target.value }))
+                                  }
+                                  placeholder="Nhập tài khoản instagram"
+                                  className="border-red-400" // Làm viền đậm hơn một chút để người dùng dễ thấy
+                                />
+                              </div>
               {/* Ghi chú */}
               <div className="space-y-2 sm:col-span-2">
                 <Label htmlFor="notes" className="text-sm font-medium">

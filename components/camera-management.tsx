@@ -42,6 +42,8 @@ interface Camera {
   category: string
   sixHoursRate: number
   fullDayRate: number
+  threeDaysRate: number // Mới
+  fiveDaysRate: number  // Mới
   quantity: number
   available: number
   description: string
@@ -176,6 +178,8 @@ export function CameraManagement() {
     switch (type) {
       case "fullDayRate": return camera.fullDayRate
       case "sixHoursRate": return camera.sixHoursRate || camera.fullDayRate
+      case "threeDaysRate": return camera.threeDaysRate || camera.fullDayRate
+      case "fiveDaysRate": return camera.fiveDaysRate || camera.threeDaysRate || camera.fullDayRate
       default: return camera.fullDayRate
     }
   }
@@ -200,10 +204,10 @@ export function CameraManagement() {
               <Plus className="h-4 w-4" /> Thêm máy ảnh
             </Button>
           </DialogTrigger>
-          <DialogContent className="sm:max-w-lg w-full max-h-[80vh] overflow-y-auto rounded-lg p-0">
-            <DialogHeader className="sticky top-0 bg-background p-6 border-b">
+          <DialogContent className="sm:max-w-2xl w-full max-h-[90vh] overflow-y-auto rounded-lg p-0">
+            <DialogHeader className="sticky top-0 bg-background p-6 border-b z-10">
               <DialogTitle>Thêm máy ảnh mới</DialogTitle>
-              <DialogDescription>Nhập thông tin chi tiết</DialogDescription>
+              <DialogDescription>Nhập thông tin chi tiết và bảng giá</DialogDescription>
             </DialogHeader>
             <div className="p-1">
               <CameraForm onSubmit={handleAddCamera} />
@@ -264,7 +268,7 @@ export function CameraManagement() {
 
               {/* Giá thuê */}
               <div>
-                <Label className="text-muted-foreground">Giá thuê</Label>
+                <Label className="text-muted-foreground">Giá thuê nhanh</Label>
                 <Select
                   value={selectedRates[camera.id] || "fullDayRate"}
                   onValueChange={v => setSelectedRates(p => ({ ...p, [camera.id]: v }))}
@@ -273,11 +277,13 @@ export function CameraManagement() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className="bg-white dark:bg-gray-900 w-full min-w-full">
-                    <SelectItem value="sixHoursRate">Trong ngày</SelectItem>
-                    <SelectItem value="fullDayRate">1 ngày</SelectItem>
+                    <SelectItem value="sixHoursRate">Thuê 6h (Trong ngày)</SelectItem>
+                    <SelectItem value="fullDayRate">1 ngày (7h-22h)</SelectItem>
+                    <SelectItem value="threeDaysRate">{">= 3 ngày"}</SelectItem>
+                    <SelectItem value="fiveDaysRate">{">= 5 ngày"}</SelectItem>
                   </SelectContent>
                 </Select>
-                <p className="font-medium mt-1 text-primary">
+                <p className="font-bold mt-2 text-lg text-primary">
                   {getRatePrice(camera, selectedRates[camera.id] || "fullDayRate").toLocaleString("vi-VN")}đ
                 </p>
               </div>
@@ -303,7 +309,6 @@ export function CameraManagement() {
 
               {/* Actions */}
               <div className="flex flex-wrap gap-2 pt-2">
-                {/* Dialog sửa máy ảnh */}
                 <Dialog open={editingCamera?.id === camera.id} onOpenChange={o => !o && setEditingCamera(null)}>
                   <DialogTrigger asChild>
                     <Button
@@ -315,14 +320,11 @@ export function CameraManagement() {
                     </Button>
                   </DialogTrigger>
 
-                  <DialogContent className="sm:max-w-3xl w-full max-h-[80vh] overflow-y-auto rounded-lg p-0">
-                    {/* Header */}
-                    <DialogHeader className="sticky top-0 bg-background p-4 sm:p-5 md:p-6 border-b z-10">
+                  <DialogContent className="sm:max-w-3xl w-full max-h-[85vh] overflow-y-auto rounded-lg p-0">
+                    <DialogHeader className="sticky top-0 bg-background p-4 sm:p-5 md:p-6 border-b z-20">
                       <DialogTitle>Chỉnh sửa máy ảnh</DialogTitle>
-                      <DialogDescription>Cập nhật thông tin</DialogDescription>
+                      <DialogDescription>Cập nhật thông tin và bảng giá</DialogDescription>
                     </DialogHeader>
-
-                    {/* Form container */}
                     <div className="p-4 sm:p-5 md:p-6">
                       <CameraForm
                         camera={camera}
@@ -333,8 +335,6 @@ export function CameraManagement() {
                   </DialogContent>
                 </Dialog>
 
-
-                {/* Xóa */}
                 <Button
                   variant="outline"
                   size="sm"
@@ -376,8 +376,10 @@ function CameraForm({ camera, onSubmit, isEditing = false }: CameraFormProps) {
     brand: camera?.brand || "",
     model: camera?.model || "",
     category: camera?.category || "",
-    fullDayRate: camera?.fullDayRate || 0,
     sixHoursRate: camera?.sixHoursRate || 0,
+    fullDayRate: camera?.fullDayRate || 0,
+    threeDaysRate: camera?.threeDaysRate || 0,
+    fiveDaysRate: camera?.fiveDaysRate || 0,
     quantity: camera?.quantity || 1,
     available: camera?.available || 1,
     description: camera?.description || "",
@@ -398,7 +400,6 @@ function CameraForm({ camera, onSubmit, isEditing = false }: CameraFormProps) {
 
   const removeImage = (index: number) => {
     const oldImagesCount = formData.images.length
-
     if (index < oldImagesCount) {
       setFormData(prev => ({
         ...prev,
@@ -413,14 +414,11 @@ function CameraForm({ camera, onSubmit, isEditing = false }: CameraFormProps) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setUploading(true)
-
     let imageUrls = formData.images || []
-
     if (files.length > 0) {
       const fd = new FormData()
       files.forEach(f => fd.append("files", f))
       fd.append("cameraName", formData.name)
-
       try {
         const res = await fetch("/api/upload", { method: "POST", body: fd })
         if (res.ok) {
@@ -431,58 +429,49 @@ function CameraForm({ camera, onSubmit, isEditing = false }: CameraFormProps) {
         console.error("Upload lỗi:", err)
       }
     }
-
     onSubmit({ ...formData, images: imageUrls })
     setUploading(false)
   }
 
   return (
-    <div className="p-4 sm:p-5 md:p-6 max-w-2xl sm:max-w-3xl mx-auto">
-      <form onSubmit={handleSubmit} className="space-y-6">
-
+    <div className="p-0 sm:p-2 max-w-4xl mx-auto">
+      <form onSubmit={handleSubmit} className="space-y-8">
         {/* Grid thông tin cơ bản */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Tên máy ảnh */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <div>
-            <Label>Tên máy ảnh *</Label>
+            <Label className="font-bold">Tên máy ảnh *</Label>
             <Input
-              className="w-full"
+              className="w-full mt-1"
               value={formData.name}
               onChange={e => setFormData(p => ({ ...p, name: e.target.value }))}
               required
             />
           </div>
-
-          {/* Thương hiệu */}
           <div>
-            <Label>Thương hiệu *</Label>
+            <Label className="font-bold">Thương hiệu *</Label>
             <Input
-              className="w-full"
+              className="w-full mt-1"
               value={formData.brand}
               onChange={e => setFormData(p => ({ ...p, brand: e.target.value }))}
               required
             />
           </div>
-
-          {/* Model */}
           <div>
-            <Label>Model *</Label>
+            <Label className="font-bold">Model *</Label>
             <Input
-              className="w-full"
+              className="w-full mt-1"
               value={formData.model}
               onChange={e => setFormData(p => ({ ...p, model: e.target.value }))}
               required
             />
           </div>
-
-          {/* Loại máy ảnh */}
           <div>
-            <Label>Loại máy ảnh</Label>
+            <Label className="font-bold">Loại máy ảnh</Label>
             <Select
               value={formData.category}
               onValueChange={v => setFormData(p => ({ ...p, category: v }))}
             >
-              <SelectTrigger className="w-full">
+              <SelectTrigger className="w-full mt-1">
                 <SelectValue placeholder="Chọn loại" />
               </SelectTrigger>
               <SelectContent className="bg-white dark:bg-gray-900 max-h-[60vh] overflow-y-auto">
@@ -494,30 +483,88 @@ function CameraForm({ camera, onSubmit, isEditing = false }: CameraFormProps) {
           </div>
         </div>
 
-        {/* Giá thuê */}
-        <div className="space-y-3">
-          <Label>Giá thuê (VNĐ)</Label>
-          <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-4 gap-3">
-            {[
-              { key: "sixHoursRate", label: "Trong ngày (6h)" },
-              { key: "fullDayRate", label: "1 ngày" },
-            ].map(({ key, label }) => (
-              <div key={key}>
-                <Label className="text-xs">{label}</Label>
-                <Input
-                  type="number"
-                  className="w-full"
-                  value={formData[key as keyof typeof formData]}
-                  onChange={e => setFormData(p => ({ ...p, [key]: +e.target.value || 0 }))}
-                />
-              </div>
-            ))}
+        {/* BẢNG GIÁ THUÊ MỚI */}
+        <div className="p-4 bg-muted/30 rounded-2xl space-y-4 border">
+          <Label className="font-black text-primary text-sm uppercase tracking-wider">Cấu hình bảng giá thuê (VNĐ)</Label>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div>
+              <Label className="text-[11px] font-bold text-muted-foreground uppercase">Thuê 6h</Label>
+              <Input
+                type="number"
+                className="w-full mt-1 font-bold"
+                value={formData.sixHoursRate}
+                onChange={e => setFormData(p => ({ ...p, sixHoursRate: +e.target.value || 0 }))}
+              />
+            </div>
+            <div>
+              <Label className="text-[11px] font-bold text-muted-foreground uppercase">1 Ngày (7h-22h)</Label>
+              <Input
+                type="number"
+                className="w-full mt-1 font-bold text-primary"
+                value={formData.fullDayRate}
+                onChange={e => setFormData(p => ({ ...p, fullDayRate: +e.target.value || 0 }))}
+              />
+            </div>
+            <div>
+              <Label className="text-[11px] font-bold text-muted-foreground uppercase">{">= 3 Ngày (giá/ngày)"}</Label>
+              <Input
+                type="number"
+                className="w-full mt-1 font-bold"
+                value={formData.threeDaysRate}
+                onChange={e => setFormData(p => ({ ...p, threeDaysRate: +e.target.value || 0 }))}
+              />
+            </div>
+            <div>
+              <Label className="text-[11px] font-bold text-muted-foreground uppercase">{">= 5 Ngày (giá/ngày)"}</Label>
+              <Input
+                type="number"
+                className="w-full mt-1 font-bold"
+                value={formData.fiveDaysRate}
+                onChange={e => setFormData(p => ({ ...p, fiveDaysRate: +e.target.value || 0 }))}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Số lượng và Trạng thái */}
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-6">
+          <div>
+            <Label className="font-bold">Tổng số lượng</Label>
+            <Input
+              type="number"
+              className="w-full mt-1"
+              value={formData.quantity}
+              onChange={e => setFormData(p => ({ ...p, quantity: +e.target.value || 0 }))}
+            />
+          </div>
+          <div>
+            <Label className="font-bold">Sẵn có</Label>
+            <Input
+              type="number"
+              className="w-full mt-1"
+              value={formData.available}
+              onChange={e => setFormData(p => ({ ...p, available: +e.target.value || 0 }))}
+            />
+          </div>
+          <div className="col-span-2 md:col-span-1">
+            <Label className="font-bold">Trạng thái</Label>
+            <Select
+              value={formData.status}
+              onValueChange={v => setFormData(p => ({ ...p, status: v as any }))}
+            >
+              <SelectTrigger className="w-full mt-1"><SelectValue /></SelectTrigger>
+              <SelectContent className="bg-white dark:bg-gray-900">
+                <SelectItem value="active">Hoạt động</SelectItem>
+                <SelectItem value="maintenance">Bảo trì</SelectItem>
+                <SelectItem value="retired">Ngừng hoạt động</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         </div>
 
         {/* Ảnh máy ảnh */}
         <div>
-          <Label>Ảnh máy ảnh</Label>
+          <Label className="font-bold">Ảnh sản phẩm</Label>
           <Input
             type="file"
             accept="image/*"
@@ -526,14 +573,14 @@ function CameraForm({ camera, onSubmit, isEditing = false }: CameraFormProps) {
             className="mt-1 w-full"
           />
           {previews.length > 0 && (
-            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2 mt-3">
+            <div className="grid grid-cols-4 sm:grid-cols-6 gap-3 mt-4">
               {[...formData.images, ...files.map(f => URL.createObjectURL(f))].map((url, i) => (
-                <div key={i} className="relative group rounded-lg overflow-hidden border aspect-square">
+                <div key={i} className="relative group rounded-xl overflow-hidden border aspect-square shadow-sm">
                   <img src={url} alt="" className="w-full h-full object-cover" />
                   <button
                     type="button"
                     onClick={() => removeImage(i)}
-                    className="absolute top-1 right-1 bg-red-500 text-white rounded-full p-1 opacity-0 group-hover:opacity-100 transition"
+                    className="absolute top-1 right-1 bg-red-500 text-white rounded-full p-1 opacity-0 group-hover:opacity-100 transition shadow-lg"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -544,51 +591,33 @@ function CameraForm({ camera, onSubmit, isEditing = false }: CameraFormProps) {
         </div>
 
         {/* Mô tả & thông số kỹ thuật */}
-        <div>
-          <Label>Mô tả</Label>
-          <Textarea
-            className="w-full"
-            value={formData.description}
-            onChange={e => setFormData(p => ({ ...p, description: e.target.value }))}
-            rows={3}
-          />
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div>
+            <Label className="font-bold">Mô tả sản phẩm</Label>
+            <Textarea
+              className="w-full mt-1"
+              value={formData.description}
+              onChange={e => setFormData(p => ({ ...p, description: e.target.value }))}
+              rows={4}
+            />
+          </div>
+          <div>
+            <Label className="font-bold">Thông số kỹ thuật</Label>
+            <Textarea
+              className="w-full mt-1"
+              value={formData.specifications}
+              onChange={e => setFormData(p => ({ ...p, specifications: e.target.value }))}
+              rows={4}
+            />
+          </div>
         </div>
 
-        <div>
-          <Label>Thông số kỹ thuật</Label>
-          <Textarea
-            className="w-full"
-            value={formData.specifications}
-            onChange={e => setFormData(p => ({ ...p, specifications: e.target.value }))}
-            rows={3}
-          />
-        </div>
-
-        {/* Trạng thái */}
-        <div>
-          <Label>Trạng thái</Label>
-          <Select
-            value={formData.status}
-            onValueChange={v => setFormData(p => ({ ...p, status: v as any }))}
-          >
-            <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-            <SelectContent className="bg-white dark:bg-gray-900 max-h-[60vh] overflow-y-auto">
-              <SelectItem value="active">Hoạt động</SelectItem>
-              <SelectItem value="maintenance">Bảo trì</SelectItem>
-              <SelectItem value="retired">Ngừng hoạt động</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-
-        {/* Footer button */}
-        <DialogFooter>
-          <Button type="submit" disabled={uploading} className="w-full sm:w-auto">
-            {uploading ? "Đang xử lý..." : isEditing ? "Cập nhật" : "Thêm máy ảnh"}
+        <DialogFooter className="sticky bottom-0 bg-background py-4 border-t z-10">
+          <Button type="submit" disabled={uploading} className="w-full h-12 text-lg font-bold">
+            {uploading ? "Đang xử lý..." : isEditing ? "Lưu thay đổi" : "Tạo máy ảnh mới"}
           </Button>
         </DialogFooter>
-
       </form>
     </div>
   );
-
 }

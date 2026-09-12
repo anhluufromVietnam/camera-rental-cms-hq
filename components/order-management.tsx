@@ -1,7 +1,7 @@
 "use client"
 
 import { useState, useEffect, useMemo } from "react"
-import { ref, onValue, update, push, remove, get } from "firebase/database"
+import { ref, onValue, update, remove, get } from "firebase/database"
 import { db } from "@/firebase.config"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -20,22 +20,31 @@ import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
 import {
   Search,
-  Eye,
   CheckCircle,
   XCircle,
   Clock,
   Package,
   User,
-  Calendar,
-  Phone,
-  Mail,
   Camera,
   Edit,
   Trash2,
   RefreshCw,
+  TrendingUp,
+  Filter,
+  ChevronRight,
+  ArrowUpRight
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useToast } from "@/hooks/use-toast"
+import {
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer
+} from 'recharts'
 
 interface Booking {
   id: string
@@ -46,720 +55,390 @@ interface Booking {
   cameraName: string
   startDate: string
   endDate: string
-  startTime?: string | null
-  endTime?: string | null
   totalDays: number
   dailyRate: number
   totalAmount: number
   status: "pending" | "confirmed" | "active" | "completed" | "overtime" | "cancelled"
   createdAt: string
-  notes?: string
   adminNotes?: string | null
   depositMethod: string
-  isOverdue?: boolean | null
 }
 
 const STATUS_CONFIG = {
-  pending: {
-    label: "Chờ xác nhận",
-    color: "bg-yellow-500",
-    textColor: "text-yellow-700",
-    bgColor: "bg-yellow-50",
-    icon: Clock,
-    nextStatus: "confirmed",
-  },
-  confirmed: {
-    label: "Đã xác nhận",
-    color: "bg-blue-500",
-    textColor: "text-blue-700",
-    bgColor: "bg-blue-50",
-    icon: CheckCircle,
-    nextStatus: "active",
-  },
-  active: {
-    label: "Đang thuê",
-    color: "bg-green-500",
-    textColor: "text-green-700",
-    bgColor: "bg-green-50",
-    icon: Package,
-    nextStatus: "completed",
-  },
-  completed: {
-    label: "Hoàn thành",
-    color: "bg-gray-500",
-    textColor: "text-gray-700",
-    bgColor: "bg-gray-50",
-    icon: CheckCircle,
-    nextStatus: null,
-  },
-  overtime: {
-    label: "Quá hạn",
-    color: "bg-orange-500",
-    textColor: "text-orange-700",
-    bgColor: "bg-orange-50",
-    icon: Clock,
-    nextStatus: null,
-  },
-  cancelled: {
-    label: "Đã hủy",
-    color: "bg-red-500",
-    textColor: "text-red-700",
-    bgColor: "bg-red-50",
-    icon: XCircle,
-    nextStatus: null,
-  },
+  pending: { label: "Chờ xác nhận", color: "bg-amber-500", textColor: "text-amber-700", bgColor: "bg-amber-50", nextStatus: "confirmed" },
+  confirmed: { label: "Đã xác nhận", color: "bg-sky-500", textColor: "text-sky-700", bgColor: "bg-sky-50", nextStatus: "active" },
+  active: { label: "Đang thuê", color: "bg-emerald-500", textColor: "text-emerald-700", bgColor: "bg-emerald-50", nextStatus: "completed" },
+  completed: { label: "Hoàn thành", color: "bg-slate-500", textColor: "text-slate-700", bgColor: "bg-slate-50", nextStatus: null },
+  overtime: { label: "Quá hạn", color: "bg-rose-500", textColor: "text-rose-700", bgColor: "bg-rose-50", nextStatus: null },
+  cancelled: { label: "Đã hủy", color: "bg-red-500", textColor: "text-red-700", bgColor: "bg-red-50", nextStatus: null },
 } as const
 
 export function OrderManagement() {
   const [bookings, setBookings] = useState<Booking[]>([])
   const [searchTerm, setSearchTerm] = useState("")
   const [statusFilter, setStatusFilter] = useState<string>("all")
+  const [revenueMode, setRevenueMode] = useState<"quick" | "custom">("quick")
+  const [quickTime, setQuickTime] = useState<string>("month")
+  const [startDate, setStartDate] = useState<string>("")
+  const [endDate, setEndDate] = useState<string>("")
   const [selectedBooking, setSelectedBooking] = useState<Booking | null>(null)
-  const [isDetailsOpen, setIsDetailsOpen] = useState(false)
-  const [isStatusUpdateOpen, setIsStatusUpdateOpen] = useState(false)
-  const [newStatus, setNewStatus] = useState<string>("")
-  const [adminNotes, setAdminNotes] = useState<string>("")
+  const [isEditBookingOpen, setIsEditBookingOpen] = useState(false)
+  const [editForm, setEditForm] = useState<Partial<Booking>>({})
+  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false)
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null)
   const [loading, setLoading] = useState<boolean>(true)
 
   const { toast } = useToast()
 
-  const DEPOSIT_METHODS: Record<string, string> = {
-    "cccd-taisan": "CCCD + tài sản tương đương (Laptop, Macbook, xe máy...)",
-    "cccd-80": "CCCD + 80% giá trị máy",
-    "100": "Cọc 100% giá trị máy",
-  }
-
-  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false)
-  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null)
-  const [isEditBookingOpen, setIsEditBookingOpen] = useState(false)
-  const [editForm, setEditForm] = useState<Partial<Booking>>({})
-
-  // --- realtime load bookings ---
   useEffect(() => {
     const bookingsRef = ref(db, "bookings")
-    const unsub = onValue(
-      bookingsRef,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          const data: Record<string, Omit<Booking, "id">> = snapshot.val()
-          const list: Booking[] = Object.entries(data).map(([id, v]) => ({ id, ...(v as any) }))
-          setBookings(list)
-        } else {
-          setBookings([])
-        }
-        setLoading(false)
-      },
-      (err) => {
-        console.error("Realtime booking listener error:", err)
-        setLoading(false)
-        toast({
-          title: "Lỗi kết nối",
-          description: "Không thể tải danh sách đơn hàng",
-          variant: "destructive",
-        })
-      },
-    )
+    return onValue(bookingsRef, (snap) => {
+      if (snap.exists()) {
+        const list: Booking[] = Object.entries(snap.val()).map(([id, v]) => ({ id, ...(v as any) }))
+        setBookings(list)
+      } else setBookings([])
+      setLoading(false)
+    })
+  }, [])
 
-    return () => {
-      // onValue returns an unsubscribe function
-      try {
-        unsub()
-      } catch (e) {
-        // fallback: nothing
+  // --- LOGIC XỬ LÝ BIỂU ĐỒ & DOANH THU (ĐÃ SỬA LỖI SẮP XẾP) ---
+  const revenueStats = useMemo(() => {
+    const completed = bookings.filter(b => b.status === "completed")
+    const now = new Date()
+    
+    const filtered = completed.filter(b => {
+      const bDate = new Date(b.createdAt)
+      if (revenueMode === "custom") {
+        const s = startDate ? new Date(startDate) : null
+        const e = endDate ? new Date(endDate) : null
+        if (s) s.setHours(0,0,0,0)
+        if (e) e.setHours(23,59,59,999)
+        return (!s || bDate >= s) && (!e || bDate <= e)
       }
+      if (quickTime === "week") return bDate >= new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)
+      if (quickTime === "month") return bDate.getMonth() === now.getMonth() && bDate.getFullYear() === now.getFullYear()
+      return bDate.getFullYear() === now.getFullYear()
+    })
+
+    // Gom nhóm bằng YYYY-MM-DD để sắp xếp thời gian chuẩn xác
+    const chartMap = new Map<string, number>()
+    filtered.forEach(b => {
+      const d = new Date(b.createdAt)
+      const key = `${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, '0')}-${d.getDate().toString().padStart(2, '0')}`
+      chartMap.set(key, (chartMap.get(key) || 0) + b.totalAmount)
+    })
+
+    // Sắp xếp theo key (thời gian) rồi mới format sang dd/mm để hiển thị
+    const chartData = Array.from(chartMap.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([key, value]) => {
+        const [y, m, d] = key.split('-')
+        return { name: `${d}/${m}`, value }
+      })
+
+    return {
+      total: filtered.reduce((sum, b) => sum + (b.totalAmount || 0), 0),
+      count: filtered.length,
+      chartData
     }
-  }, [toast])
+  }, [bookings, revenueMode, quickTime, startDate, endDate])
 
-  const payload = {
-    customerName: editForm.customerName,
-    customerPhone: editForm.customerPhone,
-    startDate: editForm.startDate,
-    endDate: editForm.endDate,
-    depositMethod: editForm.depositMethod,
-    adminNotes: editForm.adminNotes ?? null,
-  }
+  const stats = useMemo(() => ({
+    total: bookings.length,
+    pending: bookings.filter(b => b.status === "pending").length,
+    active: bookings.filter(b => b.status === "active").length,
+    completed: bookings.filter(b => b.status === "completed").length,
+  }), [bookings])
 
-
-  // --- memoized filteredBookings (no duplicated state) ---
   const filteredBookings = useMemo(() => {
-      let filtered = statusFilter === "all"
-        ? bookings.filter(b => b.status !== "cancelled")
-        : bookings
-
-
+    let filtered = statusFilter === "all" ? bookings.filter(b => b.status !== "cancelled") : bookings
     if (searchTerm) {
       const q = searchTerm.toLowerCase()
-      filtered = filtered.filter(
-        (b) =>
-          b.customerName.toLowerCase().includes(q) ||
-          b.customerEmail.toLowerCase().includes(q) ||
-          b.customerPhone.toLowerCase().includes(q) ||
-          b.cameraName.toLowerCase().includes(q) ||
-          b.id.includes(searchTerm),
+      filtered = filtered.filter(b =>
+        b.customerName.toLowerCase().includes(q) ||
+        b.customerPhone.includes(q) ||
+        b.cameraName.toLowerCase().includes(q)
       )
     }
-
-    if (statusFilter !== "all") {
-      filtered = filtered.filter((b) => b.status === statusFilter)
-    }
-
-    filtered.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-
-    return filtered
+    if (statusFilter !== "all") filtered = filtered.filter(b => b.status === statusFilter)
+    return filtered.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
   }, [bookings, searchTerm, statusFilter])
 
-  // --- helper: update camera available in RTDB ---
-  const updateCameraAvailability = async (cameraId: string, change: number) => {
-    if (!cameraId) return
-    try {
-      const cameraRef = ref(db, `cameras/${cameraId}`)
-      const snap = await get(cameraRef)
-      if (!snap.exists()) return
-      const cam: any = snap.val()
-      const quantity = Number(cam.quantity || 0)
-      const available = Number(cam.available || 0)
-      const newAvailable = Math.max(0, Math.min(quantity, available + change))
-      await update(cameraRef, { available: newAvailable })
-    } catch (err) {
-      console.error("updateCameraAvailability error:", err)
-    }
+  const updateBookingStatus = async (id: string, status: Booking["status"]) => {
+    await update(ref(db, `bookings/${id}`), { status })
+    toast({ title: "Cập nhật thành công" })
   }
-
-  // --- update booking status in RTDB (and recalc camera availability) ---
-  const updateBookingStatus = async (
-    bookingId: string,
-    status: Booking["status"],
-    notes?: string | null
-  ) => {
-    try {
-      // lấy đơn gốc từ local state
-      const orig = bookings.find((b) => b.id === bookingId)
-      if (!orig) return
-
-      const bookingRef = ref(db, `bookings/${bookingId}`)
-      const payload: any = { status }
-
-      payload.adminNotes = notes ?? (orig.adminNotes ?? null)
-
-      // --- ghi log thay đổi trạng thái ---
-      const logRef = ref(db, `bookings/${bookingId}/statusChangeLogs`)
-      await push(logRef, {
-        oldStatus: orig.status,
-        newStatus: status,
-        changedBy: "admin",
-        changedAt: new Date().toISOString(),
-        notes: notes || null,
-      })
-
-      // --- cập nhật trạng thái đơn ---
-      await update(bookingRef, payload)
-
-      // tính lại available
-      if (orig?.cameraId) {
-        await recalcCameraAvailability(orig.cameraId)
-      }
-
-      toast({
-        title: "Thành công",
-        description: `Đã cập nhật trạng thái đơn #${bookingId} → ${STATUS_CONFIG[status].label}`,
-      })
-    } catch (err) {
-      console.error("updateBookingStatus error:", err)
-      toast({
-        title: "Lỗi",
-        description: "Không thể cập nhật trạng thái đơn hàng",
-        variant: "destructive",
-      })
-    }
-  }
-
-  // Recalculate availability for a camera
-  const recalcCameraAvailability = async (cameraId: string) => {
-    const bookingsSnap = await get(ref(db, "bookings"))
-    if (!bookingsSnap.exists()) return
-
-    const allBookings = Object.values(bookingsSnap.val()) as Booking[]
-
-    const activeBookings = allBookings.filter(
-      (b) => b.cameraId === cameraId && b.status === "confirmed"
-    ).length
-
-    const camSnap = await get(ref(db, `cameras/${cameraId}`))
-    if (!camSnap.exists()) return
-    const cam = camSnap.val()
-
-    const newAvailable = Math.max(0, (cam.total ?? 1) - activeBookings)
-
-    await update(ref(db, `cameras/${cameraId}`), { available: newAvailable })
-  }
-
-  // --- quick helper for clicking next status button ---
-  const handleQuickStatusUpdate = async (booking: Booking, status: string) => {
-    // ensure typing for status
-    await updateBookingStatus(booking.id, status as Booking["status"])
-  }
-
-  // // --- delete booking (RTDB) ---
-  // const deleteBooking = async (bookingId: string) => {
-  //   try {
-  //     // get booking to check camera & status
-  //     const orig = bookings.find((b) => b.id === bookingId)
-  //     await remove(ref(db, `bookings/${bookingId}`))
-
-  //     // if booking was confirmed (reserved), return camera
-  //     if (orig?.status === "confirmed" && orig.cameraId) {
-  //       await updateCameraAvailability(orig.cameraId, +1)
-  //     }
-
-  //     toast({
-  //       title: "Đã xóa",
-  //       description: `Đã xóa đơn hàng #${bookingId}`,
-  //     })
-  //   } catch (err) {
-  //     console.error("deleteBooking error:", err)
-  //     toast({
-  //       title: "Lỗi",
-  //       description: "Không thể xóa đơn hàng",
-  //       variant: "destructive",
-  //     })
-  //   }
-  // }
-
-  // --- handle confirm from status update dialog ---
-  const handleStatusUpdate = async () => {
-    if (!selectedBooking || !newStatus) return
-    await updateBookingStatus(selectedBooking.id, newStatus as Booking["status"], adminNotes || null)
-    setIsStatusUpdateOpen(false)
-    setSelectedBooking(null)
-    setNewStatus("")
-    setAdminNotes("")
-  }
-
-  // --- stats calcs ---
-  const stats = useMemo(() => {
-    return {
-      total: bookings.length,
-      pending: bookings.filter((b) => b.status === "pending").length,
-      confirmed: bookings.filter((b) => b.status === "confirmed").length,
-      active: bookings.filter((b) => b.status === "active").length,
-      completed: bookings.filter((b) => b.status === "completed").length,
-      overtime: bookings.filter((b) => b.status === "overtime").length,
-      cancelled: bookings.filter((b) => b.status === "cancelled").length,
-    }
-  }, [bookings])
-
-  const getStatusBadge = (status: Booking["status"]) => {
-    const config = STATUS_CONFIG[status]
-    const Icon = config.icon
-    return (
-      <Badge variant="secondary" className={cn("flex items-center gap-1", config.textColor)}>
-        <Icon className="h-3 w-3" />
-        {config.label}
-      </Badge>
-    )
-  }
-
-  const canUpdateStatus = (booking: Booking) => {
-    const config = STATUS_CONFIG[booking.status]
-    return config.nextStatus !== null
-  }
-
-  const getNextStatusLabel = (booking: Booking) => {
-    const config = STATUS_CONFIG[booking.status]
-    if (!config.nextStatus) return null
-    return STATUS_CONFIG[config.nextStatus as keyof typeof STATUS_CONFIG].label
-  }
-
 
   return (
-    <div className="space-y-6 px-4 sm:px-6 lg:px-8">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl sm:text-3xl font-bold text-foreground">Quản lý đơn hàng</h2>
-          <p className="text-sm sm:text-base text-muted-foreground">Xác nhận và quản lý tình trạng đơn hàng</p>
-        </div>
-        <div className="flex flex-wrap sm:flex-nowrap gap-2">
-          <Button
-            variant="outline"
-            onClick={() => {
-              setLoading(true)
-              const bookingsRef = ref(db, "bookings")
-              get(bookingsRef)
-                .then((snap) => {
-                  if (snap.exists()) {
-                    const data = snap.val()
-                    const list: Booking[] = Object.entries(data).map(([id, v]) => ({ id, ...(v as any) }))
-                    setBookings(list)
-                  } else {
-                    setBookings([])
-                  }
-                })
-                .catch((err) => {
-                  console.error("Manual refresh error:", err)
-                  toast({ title: "Lỗi", description: "Không thể làm mới dữ liệu", variant: "destructive" })
-                })
-                .finally(() => setLoading(false))
-            }}
-          >
-            <RefreshCw className="h-4 w-4 mr-2" />
-            Làm mới
-          </Button>
-        </div>
-      </div>
+    <div className="min-h-screen bg-[#FDFCFD] p-4 lg:p-8 space-y-8 font-[Be_Vietnam_Pro]">
+      
+      {/* SECTION 1: DASHBOARD HEADER & CHART (Quyện vào nhau) */}
+      <div className="flex flex-col lg:flex-row gap-6">
+        
+        {/* Khối Phân Tích (Trái) */}
+        <Card className="flex-1 border-none shadow-[0_8px_30px_rgb(0,0,0,0.04)] rounded-[40px] overflow-hidden bg-white">
+          <CardHeader className="flex flex-row items-center justify-between px-8 pt-8">
+            <div className="space-y-1">
+              <CardTitle className="text-2xl font-black text-slate-800 tracking-tight">Phân tích doanh thu</CardTitle>
+              <div className="flex items-center gap-2 text-emerald-500 font-bold text-sm">
+                <ArrowUpRight className="h-4 w-4" />
+                <span>+12.5% so với tháng trước</span>
+              </div>
+            </div>
+            <div className="flex bg-slate-50 p-1.5 rounded-[20px] border border-slate-100">
+              <Button
+                variant="ghost"
+                className={cn("rounded-[15px] text-xs h-9 px-5 font-bold transition-all", revenueMode === "quick" && "bg-white shadow-sm text-slate-900")}
+                onClick={() => setRevenueMode("quick")}
+              >Mặc định</Button>
+              <Button
+                variant="ghost"
+                className={cn("rounded-[15px] text-xs h-9 px-5 font-bold transition-all", revenueMode === "custom" && "bg-white shadow-sm text-slate-900")}
+                onClick={() => setRevenueMode("custom")}
+              >Tùy chỉnh</Button>
+            </div>
+          </CardHeader>
 
-      {/* Statistics Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-4">
-        {[
-          { value: stats.total, label: "Tổng đơn hàng" },
-          { value: stats.pending, label: "Chờ xác nhận", color: "text-yellow-600" },
-          { value: stats.confirmed, label: "Đã xác nhận", color: "text-blue-600" },
-          { value: stats.active, label: "Đang thuê", color: "text-green-600" },
-          { value: stats.completed, label: "Hoàn thành", color: "text-gray-600" },
-          { value: stats.overtime, label: "Quá hạn", color: "text-orange-600" },
-          { value: stats.cancelled, label: "Đã hủy", color: "text-red-600" },
-        ].map((stat, idx) => (
-          <Card key={idx}>
-            <CardContent className="pt-4">
-              <div className={`text-2xl font-bold ${stat.color || ""}`}>{stat.value}</div>
-              <p className="text-xs sm:text-sm text-muted-foreground">{stat.label}</p>
-            </CardContent>
-          </Card>
-        ))}
-      </div>
-
-      {/* Filters */}
-      <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center">
-        <div className="flex-1 w-full sm:max-w-md relative">
-          <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input
-            placeholder="Tìm kiếm theo tên khách hàng, email, máy ảnh hoặc mã đơn..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-10 w-full"
-          />
-        </div>
-
-        <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-full sm:w-[200px]">
-            <SelectValue placeholder="Lọc theo trạng thái" />
-          </SelectTrigger>
-          <SelectContent className="bg-white dark:bg-gray-900">
-            <SelectItem value="all">Tất cả trạng thái</SelectItem>
-            <SelectItem value="pending">Chờ xác nhận</SelectItem>
-            <SelectItem value="confirmed">Đã xác nhận</SelectItem>
-            <SelectItem value="active">Đang thuê</SelectItem>
-            <SelectItem value="completed">Hoàn thành</SelectItem>
-            <SelectItem value="cancelled">Đã hủy</SelectItem>
-          </SelectContent>
-        </Select>
-
-      </div>
-
-      {/* Orders List */}
-      <Card className="overflow-x-auto">
-        <CardHeader>
-          <CardTitle>Danh sách đơn hàng</CardTitle>
-          <CardDescription>
-            Hiển thị {filteredBookings.length} trong tổng số {bookings.length} đơn hàng
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {filteredBookings.map((booking) => (
-            <Card
-              key={booking.id}
-              className="p-4 border border-gray-200 dark:border-gray-700 rounded-lg hover:bg-muted/40 transition"
-            >
-              <div className="flex flex-col gap-4">
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-
-                  <div className="flex items-center gap-3">
-                    <User className="h-5 w-5 text-muted-foreground" />
-                    <div>
-                      <p className="font-semibold">{booking.customerName}</p>
-                      <p className="text-sm text-muted-foreground">#{booking.id}</p>
-                      <p className="text-xs text-muted-foreground">{booking.customerPhone}</p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-3">
-                    <Camera className="h-5 w-5 text-muted-foreground" />
-                    <div>
-                      <p className="font-medium">{booking.cameraName}</p>
-                      <p className="text-sm text-muted-foreground">
-                        {new Date(booking.startDate).toLocaleDateString("vi-VN")} →{" "}
-                        {new Date(booking.endDate).toLocaleDateString("vi-VN")}
-                      </p>
-                      <p className="text-xs text-muted-foreground">{booking.totalDays} ngày</p>
-                    </div>
-                  </div>
-
-                  <div className="text-right space-y-1">
-                    <p className="text-xs text-muted-foreground">
-                      Phương thức đặt cọc:{" "}
-                      <span className="font-medium text-foreground">
-                        {DEPOSIT_METHODS[booking.depositMethod] ?? "—"}
-                      </span>
-                    </p>
-
-                  </div>
+          <CardContent className="px-8 pb-8 space-y-6">
+            <div className="flex flex-wrap items-end gap-8">
+              <div>
+                <p className="text-[11px] font-black uppercase text-slate-400 tracking-[1.5px] mb-2 ml-1">Tổng thu nhập</p>
+                <div className="flex items-baseline gap-2">
+                  <h2 className="text-5xl font-black text-slate-900 tracking-tighter">
+                    {revenueStats.total.toLocaleString("vi-VN")}
+                  </h2>
+                  <span className="text-xl font-bold text-slate-300">VNĐ</span>
                 </div>
+              </div>
 
-                {(booking.notes || booking.adminNotes) && (
-                  <div className="rounded-md bg-muted p-3 text-sm space-y-1">
-                    {booking.notes && (
-                      <p className="italic text-muted-foreground">Ghi chú khách: {booking.notes}</p>
-                    )}
-                    {booking.adminNotes && (
-                      <p className="italic text-blue-600">Ghi chú admin: {booking.adminNotes}</p>
-                    )}
+              <div className="flex-1 min-w-[240px]">
+                {revenueMode === "quick" ? (
+                  <Select value={quickTime} onValueChange={setQuickTime}>
+                    <SelectTrigger className="w-full h-14 rounded-[22px] border-slate-100 bg-slate-50/50 font-bold px-6 focus:ring-slate-200">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="rounded-2xl border-none shadow-2xl">
+                      <SelectItem value="week">7 ngày gần nhất</SelectItem>
+                      <SelectItem value="month">Trong tháng này</SelectItem>
+                      <SelectItem value="year">Trong năm nay</SelectItem>
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <div className="flex gap-2 animate-in slide-in-from-top-2 duration-300">
+                    <Input type="date" className="h-14 rounded-[22px] bg-slate-50 border-none font-bold" value={startDate} onChange={e => setStartDate(e.target.value)} />
+                    <Input type="date" className="h-14 rounded-[22px] bg-slate-50 border-none font-bold" value={endDate} onChange={e => setEndDate(e.target.value)} />
                   </div>
                 )}
+              </div>
+            </div>
 
-                <div className="flex flex-wrap gap-2 items-center justify-end">
-                  {canUpdateStatus(booking) && (
-                    <Button
-                      size="sm"
-                      onClick={() =>
-                        handleQuickStatusUpdate(booking, STATUS_CONFIG[booking.status].nextStatus!)
-                      }
-                    >
-                      {getNextStatusLabel(booking)}
-                    </Button>
-                  )}
+            {/* Biểu đồ Recharts */}
+            <div className="h-[240px] w-full mt-4">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={revenueStats.chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="colorRev" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#6366f1" stopOpacity={0.15}/>
+                      <stop offset="95%" stopColor="#6366f1" stopOpacity={0}/>
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                  <XAxis
+                    dataKey="name"
+                    axisLine={false}
+                    tickLine={false}
+                    tick={{fontSize: 11, fontWeight: 700, fill: '#94a3b8'}}
+                    dy={15}
+                  />
+                  <Tooltip
+                    cursor={{ stroke: '#6366f1', strokeWidth: 2, strokeDasharray: '5 5' }}
+                    contentStyle={{ borderRadius: '20px', border: 'none', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.1)', padding: '12px 16px' }}
+                    itemStyle={{ fontWeight: 900, color: '#1e293b' }}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="value"
+                    stroke="#6366f1"
+                    strokeWidth={4}
+                    fillOpacity={1}
+                    fill="url(#colorRev)"
+                    animationDuration={1500}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </CardContent>
+        </Card>
 
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setSelectedBooking(booking)
-                      setEditForm(booking)
-                      setIsEditBookingOpen(true)
-                    }}
-                  >
-                    <Edit className="h-4 w-4" />
-                  </Button>
+        {/* Khối Chỉ Số Nhanh (Phải) */}
+        <div className="lg:w-[380px] grid grid-cols-2 gap-4">
+          {[
+            { label: "Tổng đơn", val: stats.total, color: "bg-indigo-600", icon: Package },
+            { label: "Chờ duyệt", val: stats.pending, color: "bg-amber-400", icon: Clock },
+            { label: "Đang thuê", val: stats.active, color: "bg-emerald-500", icon: Camera },
+            { label: "Đã xong", val: stats.completed, color: "bg-slate-900", icon: CheckCircle },
+          ].map((s, i) => (
+            <Card key={i} className="border-none shadow-[0_4px_20px_rgb(0,0,0,0.03)] rounded-[32px] group hover:scale-[1.02] transition-all cursor-default overflow-hidden">
+              <CardContent className="p-6 relative">
+                <div className={cn("w-12 h-12 rounded-2xl flex items-center justify-center mb-6 text-white shadow-lg", s.color)}>
+                  <s.icon className="h-6 w-6" />
+                </div>
+                <h3 className="text-3xl font-black text-slate-900 leading-none">{s.val}</h3>
+                <p className="text-[11px] font-black text-slate-400 uppercase tracking-widest mt-2">{s.label}</p>
+                <div className={cn("absolute -right-4 -bottom-4 w-24 h-24 opacity-[0.03] group-hover:rotate-12 transition-transform", s.color)} style={{borderRadius: '30% 70% 70% 30% / 30% 30% 70% 70%'}}></div>
+              </CardContent>
+            </Card>
+          ))}
+          <Card className="col-span-2 border-2 border-dashed border-slate-100 bg-transparent rounded-[32px] flex items-center justify-center p-6 text-slate-400 hover:border-indigo-200 hover:text-indigo-400 transition-all cursor-pointer group">
+            <div className="flex flex-col items-center gap-2">
+               <TrendingUp className="h-6 w-6 group-hover:bounce" />
+               <span className="text-xs font-black uppercase tracking-tighter">Xem báo cáo tăng trưởng</span>
+            </div>
+          </Card>
+        </div>
+      </div>
 
+      {/* SECTION 2: DANH SÁCH ĐƠN HÀNG (Sạch sẽ & Thoáng) */}
+      <div className="space-y-6 pt-4">
+        <div className="flex flex-col md:flex-row gap-4 items-center">
+          <div className="relative flex-1 group w-full">
+            <Search className="absolute left-5 top-1/2 -translate-y-1/2 h-5 w-5 text-slate-300 group-focus-within:text-indigo-500 transition-colors" />
+            <Input
+              className="pl-14 h-16 rounded-[25px] border-none bg-white shadow-[0_4px_15px_rgb(0,0,0,0.02)] font-bold text-slate-700 placeholder:text-slate-300 text-base"
+              placeholder="Tìm theo tên khách, máy ảnh hoặc SĐT..."
+              value={searchTerm}
+              onChange={e => setSearchTerm(e.target.value)}
+            />
+          </div>
+          <Select value={statusFilter} onValueChange={setStatusFilter}>
+            <SelectTrigger className="h-16 rounded-[25px] border-none bg-white shadow-[0_4px_15px_rgb(0,0,0,0.02)] font-black text-slate-700 px-8 min-w-[220px]">
+              <Filter className="h-4 w-4 mr-3 text-indigo-500" />
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className="rounded-2xl border-none shadow-2xl">
+              <SelectItem value="all">Tất cả (Trừ đã huỷ)</SelectItem>
+              <SelectItem value="pending">Chờ xác nhận</SelectItem>
+              <SelectItem value="confirmed">Đã xác nhận</SelectItem>
+              <SelectItem value="active">Đang thuê</SelectItem>
+              <SelectItem value="completed">Đã hoàn thành</SelectItem>
+              <SelectItem value="cancelled">Đã huỷ đơn</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
 
+        <div className="grid grid-cols-1 gap-4">
+          {filteredBookings.map((booking) => (
+            <Card key={booking.id} className="border-none shadow-[0_2px_10px_rgb(0,0,0,0.02)] rounded-[30px] overflow-hidden hover:shadow-[0_10px_30px_rgb(0,0,0,0.04)] transition-all bg-white">
+              <div className="flex flex-col md:flex-row items-stretch">
+                <div className={cn("w-full md:w-2 shrink-0 h-2 md:h-auto", STATUS_CONFIG[booking.status].color)} />
+                <div className="flex-1 p-6 md:p-8">
+                  <div className="flex flex-col lg:flex-row justify-between gap-8">
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-8 flex-1">
+                      {/* Khách hàng */}
+                      <div className="flex gap-5">
+                        <div className="h-16 w-16 rounded-[24px] bg-slate-50 flex items-center justify-center shrink-0 border border-slate-100/50">
+                          <User className="h-7 w-7 text-slate-400" />
+                        </div>
+                        <div>
+                          <h4 className="font-black text-slate-900 text-xl tracking-tight">{booking.customerName}</h4>
+                          <p className="text-indigo-600 font-bold text-sm mt-1">{booking.customerPhone}</p>
+                          <Badge variant="outline" className="mt-3 text-[10px] font-mono py-0.5 rounded-lg border-slate-100 text-slate-300">ID: {booking.id.slice(0,10)}</Badge>
+                        </div>
+                      </div>
 
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setDeleteTargetId(booking.id)
-                      setIsDeleteConfirmOpen(true)
-                    }}
-                    className="text-destructive"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
+                      {/* Thông tin thuê */}
+                      <div className="flex gap-5">
+                        <div className="h-16 w-16 rounded-[24px] bg-indigo-50 flex items-center justify-center shrink-0 border border-indigo-100/50">
+                          <Camera className="h-7 w-7 text-indigo-500" />
+                        </div>
+                        <div>
+                          <h4 className="font-bold text-slate-800 text-lg leading-tight">{booking.cameraName}</h4>
+                          <div className="flex items-center gap-2 mt-1.5 text-slate-500">
+                             <span className="text-xs font-black uppercase tracking-tighter">
+                                {new Date(booking.startDate).toLocaleDateString("vi-VN")} → {new Date(booking.endDate).toLocaleDateString("vi-VN")}
+                             </span>
+                          </div>
+                          <p className="text-[11px] font-bold text-indigo-400 mt-2">{booking.totalDays} ngày • {(booking.dailyRate || 0).toLocaleString()}đ/ngày</p>
+                        </div>
+                      </div>
+                    </div>
 
+                    {/* Tiền & Trạng thái */}
+                    <div className="flex flex-row lg:flex-col justify-between items-center lg:items-end border-t lg:border-none pt-6 lg:pt-0">
+                      <div className="text-right">
+                        <p className="text-[10px] font-black text-slate-300 uppercase tracking-[2px] mb-1">Thanh toán</p>
+                        <h3 className="text-3xl font-black text-slate-900 leading-none">
+                          {(booking.totalAmount || 0).toLocaleString("vi-VN")}<span className="text-sm ml-1 text-slate-400">đ</span>
+                        </h3>
+                      </div>
+                      <Badge className={cn("mt-4 px-6 py-2 rounded-[15px] border-none font-black shadow-none text-[12px] tracking-tight", STATUS_CONFIG[booking.status].bgColor, STATUS_CONFIG[booking.status].textColor)}>
+                        {STATUS_CONFIG[booking.status].label}
+                      </Badge>
+                    </div>
+                  </div>
+
+                  {/* Actions Bar */}
+                  <div className="flex flex-wrap items-center justify-between mt-8 pt-6 border-t border-dashed border-slate-100 gap-4">
+                    <div className="flex items-center gap-4">
+                       <span className="text-[11px] font-black text-slate-300 uppercase tracking-widest">Quy trình</span>
+                       {STATUS_CONFIG[booking.status].nextStatus && (
+                        <Button
+                          size="sm" className="rounded-[14px] font-black bg-slate-900 hover:bg-indigo-600 px-6 text-[11px] h-10 transition-all shadow-lg shadow-slate-200"
+                          onClick={() => updateBookingStatus(booking.id, STATUS_CONFIG[booking.status].nextStatus as any)}
+                        >
+                          Chuyển: {STATUS_CONFIG[STATUS_CONFIG[booking.status].nextStatus as any].label}
+                          <ChevronRight className="h-3 w-3 ml-2" />
+                        </Button>
+                      )}
+                    </div>
+                    <div className="flex gap-2">
+                      <Button variant="ghost" size="icon" className="rounded-xl hover:bg-slate-50 text-slate-400" onClick={() => { setEditForm(booking); setSelectedBooking(booking); setIsEditBookingOpen(true); }}>
+                        <Edit className="h-4 w-4" />
+                      </Button>
+                      <Button variant="ghost" size="icon" className="rounded-xl hover:bg-rose-50 text-rose-300 hover:text-rose-500" onClick={() => { setDeleteTargetId(booking.id); setIsDeleteConfirmOpen(true); }}>
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </Card>
           ))}
-          <Dialog open={isEditBookingOpen} onOpenChange={setIsEditBookingOpen}>
-            <DialogContent className="sm:max-w-lg w-full max-h-[80vh] overflow-y-auto rounded-lg p-0">
+        </div>
+      </div>
 
-              {/* HEADER – giống style CameraForm */}
-              <DialogHeader className="sticky top-0 bg-background p-4 sm:p-5 md:p-6 border-b z-10">
-                <DialogTitle>Sửa đơn #{selectedBooking?.id}</DialogTitle>
-                <DialogDescription>Chỉnh sửa thông tin đặt máy</DialogDescription>
-              </DialogHeader>
-
-              {/* BODY */}
-              <div className="p-4 sm:p-5 md:p-6 space-y-6">
-
-                {/* Tên KH */}
-                <div>
-                  <Label>Tên khách hàng</Label>
-                  <Input
-                    className="mt-1 w-full"
-                    value={editForm.customerName || ""}
-                    onChange={(e) => setEditForm({ ...editForm, customerName: e.target.value })}
-                  />
-                </div>
-
-                {/* SDT */}
-                <div>
-                  <Label>Số điện thoại</Label>
-                  <Input
-                    className="mt-1 w-full"
-                    value={editForm.customerPhone || ""}
-                    onChange={(e) => setEditForm({ ...editForm, customerPhone: e.target.value })}
-                  />
-                </div>
-
-                {/* Phương thức cọc */}
-                <div>
-                  <Label>Phương thức cọc</Label>
-                  <Select
-                    value={editForm.depositMethod || ""}
-                    onValueChange={(v) => setEditForm({ ...editForm, depositMethod: v })}
-                  >
-                    <SelectTrigger className="mt-1 w-full">
-                      <SelectValue placeholder="Chọn phương thức" />
-                    </SelectTrigger>
-                    <SelectContent className="bg-white dark:bg-gray-900 w-full min-w-full">
-                      <SelectItem value="cccd-taisan">CCCD + tài sản</SelectItem>
-                      <SelectItem value="cccd-80">CCCD + 80%</SelectItem>
-                      <SelectItem value="100">Cọc 100%</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                {/* Ghi chú admin */}
-                <div>
-                  <Label>Ghi chú admin</Label>
-                  <Textarea
-                    className="mt-1 w-full"
-                    rows={3}
-                    value={editForm.adminNotes || ""}
-                    onChange={(e) => setEditForm({ ...editForm, adminNotes: e.target.value })}
-                  />
-                </div>
-              </div>
-
-              {/* FOOTER */}
-              <DialogFooter className="p-4 sm:p-5 md:p-6 flex justify-between">
-
-                <div className="flex gap-2">
-                  <Button variant="outline" onClick={() => setIsEditBookingOpen(false)}>
-                    Huỷ
-                  </Button>
-
-                  <Button
-                    onClick={async () => {
-                      if (!selectedBooking) return
-
-                      const payload = {
-                        customerName: editForm.customerName || "",
-                        customerPhone: editForm.customerPhone || "",
-                        startDate: editForm.startDate || "",
-                        endDate: editForm.endDate || "",
-                        startTime: editForm.startTime || "",
-                        endTime: editForm.endTime || "",
-                        depositMethod: editForm.depositMethod || "",
-                        adminNotes: editForm.adminNotes || null,
-                      }
-
-                      await update(ref(db, `bookings/${selectedBooking.id}`), payload)
-                      await recalcCameraAvailability(selectedBooking.cameraId)
-
-                      toast({
-                        title: "Đã lưu thay đổi",
-                        description: "Thông tin đơn hàng đã cập nhật."
-                      })
-
-                      setIsEditBookingOpen(false)
-                    }}
-                  >
-                    Lưu thay đổi
-                  </Button>
-                </div>
-              </DialogFooter>
-
-            </DialogContent>
-          </Dialog>
-
-          <Dialog open={isDeleteConfirmOpen} onOpenChange={setIsDeleteConfirmOpen}>
-            <DialogContent className="sm:max-w-md w-full rounded-lg p-0">
-
-              {/* HEADER */}
-              <DialogHeader className="p-4 sm:p-5 border-b">
-                <DialogTitle>Huỷ đơn hàng</DialogTitle>
-                <DialogDescription>
-                  Hành động này không thể hoàn tác
-                </DialogDescription>
-              </DialogHeader>
-
-              {/* BODY */}
-              <div className="p-4 sm:p-5">
-                <p className="text-sm">
-                  Bạn có chắc chắn muốn huỷ đơn:
-                </p>
-                <p className="font-semibold text-destructive">
-                  #{deleteTargetId}
-                </p>
-              </div>
-
-              {/* FOOTER */}
-              <DialogFooter className="p-4 sm:p-5 flex justify-end gap-2">
-                <Button
-                  variant="outline"
-                  onClick={() => setIsDeleteConfirmOpen(false)}
-                >
-                  Huỷ
-                </Button>
-
-                <Button
-                  variant="destructive"
-                  onClick={async () => {
-                    if (!deleteTargetId) return
-
-                    try {
-                      const booking = bookings.find(b => b.id === deleteTargetId)
-                      if (!booking) return
-
-                
-
-                      
-
-                      const bookingRef = ref(db, `bookings/${deleteTargetId}`)
-
-                      
-
-                    await remove(bookingRef)
-
-
-                      // recalc camera availability
-                      if (
-                        booking.cameraId &&
-                        (booking.status === "confirmed" || booking.status === "active")
-                      ) {
-                        await recalcCameraAvailability(booking.cameraId)
-                      }
-
-                      toast({
-                        title: "Đã huỷ đơn",
-                        description: `Đơn #${deleteTargetId} đã được huỷ`,
-                      })
-                    } catch (err) {
-                      console.error("Cancel booking error:", err)
-                      toast({
-                        title: "Lỗi",
-                        description: "Không thể huỷ đơn hàng",
-                        variant: "destructive",
-                      })
-                    } finally {
-                      setDeleteTargetId(null)
-                      setIsDeleteConfirmOpen(false)
-                    }
-                  }}
-                >
-                  Huỷ đơn
-                </Button>
-
-              </DialogFooter>
-
-            </DialogContent>
-          </Dialog>
-
-          {!loading && filteredBookings.length === 0 && (
-            <div className="text-center py-8">
-              <Package className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-              <h3 className="text-lg font-semibold mb-2">Không tìm thấy đơn hàng</h3>
-              <p className="text-muted-foreground">
-                {searchTerm || statusFilter !== "all" ? "Không có đơn hàng phù hợp" : "Chưa có đơn hàng trong hệ thống"}
-              </p>
-            </div>
-          )}
-
-          {loading && <div className="text-center py-8 text-muted-foreground">Đang tải danh sách đơn hàng...</div>}
-        </CardContent>
-
-      </Card>
-    </div >
+      {/* EDIT DIALOG */}
+      <Dialog open={isEditBookingOpen} onOpenChange={setIsEditBookingOpen}>
+        <DialogContent className="sm:max-w-md rounded-[40px] p-8 border-none shadow-2xl bg-white">
+          <DialogHeader>
+            <DialogTitle className="text-2xl font-black text-slate-900">Chi tiết đơn hàng</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-6 py-4">
+             <div className="space-y-2">
+                <Label className="font-black text-[11px] uppercase text-slate-400 tracking-widest ml-1">Trạng thái hiện tại</Label>
+                <Select value={editForm.status} onValueChange={(v) => setEditForm({...editForm, status: v as any})}>
+                   <SelectTrigger className="rounded-[20px] h-14 border-none bg-slate-50 font-bold text-slate-700 focus:ring-2 ring-indigo-100"><SelectValue /></SelectTrigger>
+                   <SelectContent className="rounded-2xl border-none shadow-2xl">
+                      {Object.entries(STATUS_CONFIG).map(([k,v]) => <SelectItem key={k} value={k} className="font-bold">{v.label}</SelectItem>)}
+                   </SelectContent>
+                </Select>
+             </div>
+             <div className="space-y-2">
+                <Label className="font-black text-[11px] uppercase text-slate-400 tracking-widest ml-1">Ghi chú nội bộ</Label>
+                <Textarea className="rounded-[20px] border-none bg-slate-50 font-medium min-h-[120px] p-4 focus:ring-2 ring-indigo-100" placeholder="Ví dụ: Khách cọc thêm 500k, máy có vết xước nhẹ..." value={editForm.adminNotes || ""} onChange={(e) => setEditForm({...editForm, adminNotes: e.target.value})} />
+             </div>
+          </div>
+          <DialogFooter className="gap-3">
+             <Button variant="ghost" onClick={() => setIsEditBookingOpen(false)} className="font-bold rounded-xl text-slate-400">Hủy bỏ</Button>
+             <Button className="rounded-[20px] font-black bg-indigo-600 hover:bg-indigo-700 px-10 h-12 shadow-xl shadow-indigo-100 transition-all" onClick={async () => {
+                await update(ref(db, `bookings/${selectedBooking?.id}`), editForm);
+                setIsEditBookingOpen(false);
+                toast({ title: "Đã cập nhật", description: "Dữ liệu đơn hàng đã được đồng bộ." });
+             }}>Lưu thay đổi</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
   )
 }

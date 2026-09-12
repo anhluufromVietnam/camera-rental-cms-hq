@@ -1,16 +1,15 @@
 "use client";
 
 import { useRef, useEffect, useMemo, useState } from "react";
-import { ref, onValue } from "firebase/database";
+import { ref, onValue, update, push, serverTimestamp } from "firebase/database";
 import { db } from "@/firebase.config";
 
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -19,764 +18,436 @@ import {
   ChevronRight,
   Calendar as CalendarIcon,
   Clock,
-  User,
   Camera,
+  User,
   Phone,
-  List,
-  Package,
-  Users,
+  CheckCircle2,
+  Smartphone,
+  Monitor,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { format, differenceInDays, parseISO } from "date-fns";
+import { format, parseISO, isSameDay, differenceInDays } from "date-fns";
 import { vi } from "date-fns/locale";
 
-type BookingStatus = "pending" | "confirmed" | "active" | "completed" | "overtime" | "cancelled" | "unknown";
+/* =========================
+   TYPES & CONSTANTS
+========================= */
 
-interface StatusLog {
-  id?: string;
-  status: BookingStatus;
-  timestamp: string;
-}
+type BookingStatus = "pending" | "confirmed" | "active" | "completed" | "overtime" | "cancelled";
 
 interface Booking {
   id: string;
   customerName: string;
-  customerEmail?: string;
   customerPhone?: string;
-  cameraId: string;
+    customerEmail?: string; // Thêm dòng này
   cameraName: string;
   startDate: string;
   endDate: string;
   startTime?: string;
   endTime?: string;
-  totalDays?: number;
-  dailyRate?: number;
   totalAmount?: number;
   status: BookingStatus;
-  createdAt?: string;
   notes?: string;
-  statusChangeLogs?: Record<string, { status: BookingStatus; timestamp: string }>;
-  __logs?: StatusLog[];
 }
 
-interface CalendarDay {
-  date: Date;
-  isCurrentMonth: boolean;
-  bookings: Booking[];
+interface WeekSpanEvent {
+  booking: Booking;
+  startCol: number;
+  endCol: number;
 }
 
-const MONTHS = ["Tháng 1", "Tháng 2", "Tháng 3", "Tháng 4", "Tháng 5", "Tháng 6", "Tháng 7", "Tháng 8", "Tháng 9", "Tháng 10", "Tháng 11", "Tháng 12"];
+const STATUS_CONFIG: Record<string, { label: string; color: string; text: string; border: string; deviceStatus: string }> = {
+  pending: { label: "Chờ xác nhận", color: "bg-[#eab308]", text: "text-[#eab308]", border: "border-[#eab308]", deviceStatus: "Đang đợi duyệt" },
+  confirmed: { label: "Đã xác nhận", color: "bg-[#2563eb]", text: "text-[#2563eb]", border: "border-[#2563eb]", deviceStatus: "Đã đặt trước" },
+  active: { label: "Đang thuê", color: "bg-[#22c55e]", text: "text-[#22c55e]", border: "border-[#22c55e]", deviceStatus: "Đang sử dụng" },
+  completed: { label: "Hoàn thành", color: "bg-[#64748b]", text: "text-[#64748b]", border: "border-[#64748b]", deviceStatus: "Sẵn sàng" },
+  overtime: { label: "Quá hạn", color: "bg-[#f97316]", text: "text-[#f97316]", border: "border-[#f97316]", deviceStatus: "Sử dụng quá hạn" },
+  cancelled: { label: "Đã hủy", color: "bg-[#ef4444]", text: "text-[#ef4444]", border: "border-[#ef4444]", deviceStatus: "Sẵn sàng" },
+};
+
 const WEEKDAYS = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
+const HOURS = Array.from({ length: 18 }, (_, i) => i + 6);
 
-const STATUS_COLORS: Record<BookingStatus, string> = {
-  pending: "bg-yellow-500",
-  confirmed: "bg-blue-500",
-  active: "bg-green-500",
-  completed: "bg-gray-500",
-  overtime: "bg-orange-500",
-  cancelled: "bg-red-500",
-  unknown: "bg-gray-500",
-};
-
-const EVENT_COLORS = {
-  giao: "bg-indigo-600",
-  nhan: "bg-emerald-600",
-  reserved: "bg-yellow-600",
-};
+/* =========================
+   HELPERS
+========================= */
 
 const normalizeToDate = (d: string | Date) => {
-  const date = typeof d === "string" ? parseISO(d) : new Date(d);
-  if (isNaN(date.getTime())) return new Date(0);
-  date.setHours(0, 0, 0, 0);
-  return date;
+  const x = typeof d === "string" ? parseISO(d) : new Date(d);
+  x.setHours(0, 0, 0, 0);
+  return x;
 };
 
-const isSameDay = (a: Date, b: Date) =>
-  a.getFullYear() === b.getFullYear() &&
-  a.getMonth() === b.getMonth() &&
-  a.getDate() === b.getDate();
+const addDays = (d: Date, n: number) => {
+  const x = new Date(d);
+  x.setDate(x.getDate() + n);
+  return x;
+};
 
-const ACTIVE_STATUSES: BookingStatus[] = ["pending", "confirmed", "active", "overtime"];
+const getWeekSpans = (weekStart: Date, weekEnd: Date, bookings: Booking[]): WeekSpanEvent[] =>
+  bookings
+    .filter(b => {
+      const s = normalizeToDate(b.startDate);
+      const e = normalizeToDate(b.endDate);
+      return s <= weekEnd && e >= weekStart;
+    })
+    .map(b => ({
+      booking: b,
+      startCol: Math.max(0, (normalizeToDate(b.startDate) < weekStart ? weekStart : normalizeToDate(b.startDate)).getDay()),
+      endCol: Math.min(6, (normalizeToDate(b.endDate) > weekEnd ? weekEnd : normalizeToDate(b.endDate)).getDay()),
+    }));
+
+const packLanes = (events: WeekSpanEvent[]) => {
+  const lanes: WeekSpanEvent[][] = [];
+  events.forEach(ev => {
+    let placed = false;
+    for (const lane of lanes) {
+      if (lane.every(l => l.endCol < ev.startCol || l.startCol > ev.endCol)) {
+        lane.push(ev);
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) lanes.push([ev]);
+  });
+  return lanes;
+};
+
+/* =========================
+   COMPONENTS: BOOKING SPAN (MONTH VIEW)
+========================= */
+
+const BookingSpan = ({ ev, lane, onClick }: any) => {
+  const statusInfo = STATUS_CONFIG[ev.booking.status] || STATUS_CONFIG.pending;
+  return (
+    <div
+      className={cn(
+        "absolute h-5 rounded-full px-2 text-[9px] text-white flex items-center shadow-sm cursor-pointer select-none z-10 font-bold border border-white/10 hover:brightness-110 transition-all",
+        statusInfo.color
+      )}
+      style={{
+        top: lane * 22,
+        left: `${(ev.startCol / 7) * 100}%`,
+        width: `${((ev.endCol - ev.startCol + 1) / 7) * 100}%`,
+      }}
+      onClick={(e) => { e.stopPropagation(); onClick(ev.booking); }}
+    >
+      <span className="truncate">{ev.booking.customerName} - {ev.booking.cameraName}</span>
+    </div>
+  );
+};
+
+/* =========================
+   MAIN VIEW
+========================= */
 
 export function CalendarView() {
   const [currentDate, setCurrentDate] = useState(new Date());
+  const [viewMode, setViewMode] = useState<"month" | "day">("day");
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [selectedBooking, setSelectedBooking] = useState<Booking | null>(null);
-  const [selectedDay, setSelectedDay] = useState<Date | null>(null);
-  const [viewMode, setViewMode] = useState<"month" | "day">("month");
+  const hourRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
-  const timelineRef = useRef<HTMLDivElement>(null);
-  const now = new Date();
-  const currentHour = now.getHours();
-  const displayHours = Array.from({ length: 16 }, (_, i) => i + 7); // 7 → 22
-  const activeDay = selectedDay || new Date();
-
-  // Hàm tính thống kê cho bất kỳ ngày nào (linh hoạt, xử lý tất cả trường hợp)
-  const calculateStatsForDay = (targetDate: Date) => {
-    const dayStart = normalizeToDate(targetDate);
-    const dayEnd = new Date(dayStart);
-    dayEnd.setHours(23, 59, 59, 999);
-
-    const activeBookings = bookings.filter((b) => {
-      // 1. Bắt buộc có dữ liệu cần thiết (bỏ qua nếu thiếu → tránh crash)
-      if (!b || !b.startDate || !b.endDate || !b.cameraId || !b.customerName) return false;
-
-      // 2. Chỉ count các status đang "chiếm máy" (bỏ status lạ hoặc không xác định)
-      if (!ACTIVE_STATUSES.includes(b.status)) return false;
-
-      // 3. Kiểm tra ngày hợp lệ (start > end → bỏ qua, dữ liệu lỗi)
-      const start = normalizeToDate(b.startDate);
-      const end = normalizeToDate(b.endDate);
-      if (start > end) return false;
-
-      // 4. Kiểm tra overlap với ngày target (chuẩn cho multi-day, same-day)
-      return start <= dayEnd && end >= dayStart;
-    });
-
-    // Máy đang thuê: unique cameraId (chuẩn, không trùng máy)
-    const uniqueCameras = new Set(activeBookings.map(b => b.cameraId)).size;
-
-    // Khách đang thuê: unique bằng tên + sđt (xử lý trùng tên nhưng khác người, nếu thiếu phone dùng email)
-    const uniqueCustomers = new Set(
-      activeBookings.map(b => {
-        const name = (b.customerName || "").trim().toLowerCase();
-        const phone = (b.customerPhone || "").trim();
-        const email = (b.customerEmail || "").trim().toLowerCase();
-        return name ? `${name}|${phone || email || b.id}` : b.id; // fallback id nếu thiếu hết
-      })
-    ).size;
-
-    // Tổng đơn đang hoạt động (full count, không unique)
-    const totalBookings = activeBookings.length;
-
-    return {
-      totalCameras: uniqueCameras,
-      totalCustomers: uniqueCustomers,
-      totalBookings,
-    };
-  };
-
-  const stats = useMemo(() => {
-    const target = viewMode === "day" && selectedDay ? selectedDay : new Date();
-    return calculateStatsForDay(target);
-  }, [bookings, viewMode, selectedDay]);
-
-  // Auto scroll to current hour in Day View
   useEffect(() => {
-    if (viewMode === "day" && timelineRef.current) {
-      const currentHour = new Date().getHours();
-      if (currentHour >= 7 && currentHour <= 22) {
-        const index = currentHour - 7;
-        const hourHeight = 48;
-        timelineRef.current.scrollTop = index * hourHeight - 100;
-      }
-    }
-  }, [viewMode, activeDay]);
-
-  // Load bookings from Firebase
-  useEffect(() => {
-    const bookingsRef = ref(db, "bookings");
-    const unsub = onValue(bookingsRef, (snap) => {
-      if (!snap.exists()) {
-        setBookings([]);
-        return;
-      }
-      const data = snap.val();
-      const list: Booking[] = Object.entries(data).map(([id, v]: [string, any]) => {
-        const b = { id, ...v } as Booking;
-        const logsObj = v.statusChangeLogs;
-        if (logsObj && typeof logsObj === "object") {
-          b.__logs = Object.entries(logsObj).map(([lid, lv]: [string, any]) => {
-            let ts = lv.changedAt || lv.timestamp || lv;
-            let dateVal: Date;
-            if (!ts) dateVal = new Date(0);
-            else if (typeof ts === "object" && "seconds" in ts) dateVal = new Date(ts.seconds * 1000);
-            else if (typeof ts === "number") dateVal = new Date(ts < 1e12 ? ts * 1000 : ts);
-            else if (typeof ts === "string") {
-              const parsed = parseISO(ts);
-              dateVal = isNaN(parsed.getTime()) ? new Date(0) : parsed;
-            } else dateVal = new Date(0);
-            return {
-              id: lid,
-              status: lv.newStatus || lv.status || "unknown",
-              timestamp: dateVal.toISOString(),
-            };
-          }).sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
-        } else {
-          b.__logs = [];
-        }
-        return b;
-      });
+    return onValue(ref(db, "bookings"), snap => {
+      if (!snap.exists()) return setBookings([]);
+      const list = Object.entries(snap.val()).map(([id, v]: any) => ({ id, ...v }));
       setBookings(list);
-      try { localStorage.setItem("bookings", JSON.stringify(list)); } catch { }
-    }, (error) => {
-      console.error("Firebase error:", error);
-      try {
-        const saved = localStorage.getItem("bookings");
-        if (saved) setBookings(JSON.parse(saved));
-      } catch { }
     });
-    return () => unsub();
   }, []);
 
-  // Calendar generation
-  const calendarDays = useMemo(() => {
-    const year = currentDate.getFullYear();
-    const month = currentDate.getMonth();
-    const firstDay = new Date(year, month, 1);
-    const lastDay = new Date(year, month + 1, 0);
-    const startDate = new Date(firstDay);
-    startDate.setDate(startDate.getDate() - firstDay.getDay());
-    const endDate = new Date(lastDay);
-    endDate.setDate(endDate.getDate() + (6 - lastDay.getDay()));
-
-    const days: CalendarDay[] = [];
-    const iter = new Date(startDate);
-
-    while (iter <= endDate) {
-      const dayStart = normalizeToDate(iter);
-      const dayEnd = new Date(iter);
-      dayEnd.setHours(23, 59, 59, 999);
-
-      const dayBookings = bookings.filter(b => {
-        if (!b.startDate || !b.endDate) return false;
-        const start = normalizeToDate(b.startDate);
-        const end = normalizeToDate(b.endDate);
-        return start <= dayEnd && end >= dayStart;
-      });
-
-      days.push({
-        date: new Date(iter),
-        isCurrentMonth: iter.getMonth() === month,
-        bookings: dayBookings,
-      });
-      iter.setDate(iter.getDate() + 1);
+  // Auto-scroll đến giờ hiện tại
+  useEffect(() => {
+    if (viewMode === "day" && isSameDay(currentDate, new Date())) {
+      const h = new Date().getHours();
+      const target = HOURS.includes(h) ? h : 8;
+      setTimeout(() => {
+        hourRefs.current[target]?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 500);
     }
-    return days;
-  }, [bookings, currentDate]);
+  }, [viewMode, currentDate]);
 
-  const navigateMonth = (dir: "prev" | "next") => {
-    setCurrentDate(d => {
-      const copy = new Date(d);
-      copy.setMonth(copy.getMonth() + (dir === "prev" ? -1 : 1));
-      return copy;
-    });
+  const handleUpdateStatus = async (id: string, newStatus: BookingStatus) => {
+    await update(ref(db, `bookings/${id}`), { status: newStatus });
+    await push(ref(db, `bookings/${id}/statusChangeLogs`), { status: newStatus, timestamp: serverTimestamp() });
+    setSelectedBooking(prev => prev ? { ...prev, status: newStatus } : null);
   };
 
-  const goToToday = () => {
-    const today = new Date();
-    setCurrentDate(today);
-    setSelectedDay(today);
-    setViewMode("day");
-  };
+  const weeks = useMemo(() => {
+    const y = currentDate.getFullYear(), m = currentDate.getMonth();
+    const start = new Date(y, m, 1);
+    start.setDate(start.getDate() - start.getDay());
+    const days = Array.from({ length: 42 }, (_, i) => ({ 
+      date: addDays(start, i), 
+      isCurrentMonth: addDays(start, i).getMonth() === m 
+    }));
+    const w = [];
+    for (let i = 0; i < 42; i += 7) w.push(days.slice(i, i + 7));
+    return w;
+  }, [currentDate]);
 
-  const openDay = (date: Date) => {
-    setSelectedDay(date);
-    setViewMode("day");
-  };
-
-  // Events for a day
-  type EventItem = {
-    id: string;
-    booking: Booking;
-    type: "giao" | "nhan" | "reserved";
-    time?: Date;
-    title: string;
-    colorClass: string;
-  };
-
-  const getEventsForDay = (day: Date): EventItem[] => {
-    const dayStart = normalizeToDate(day);
-    const dayEnd = new Date(dayStart);
-    dayEnd.setHours(23, 59, 59, 999);
-    const events: EventItem[] = [];
-
-    bookings.forEach(b => {
-      const start = normalizeToDate(b.startDate);
-      const end = normalizeToDate(b.endDate);
-      if (start > dayEnd || end < dayStart) return;
-
-      const logs = b.__logs || [];
-      const activeLog = logs.find(l => l.status === "active");
-      const completedLog = logs.find(l => l.status === "completed");
-
-      // Giao
-      if (activeLog && isSameDay(new Date(activeLog.timestamp), day)) {
-        events.push({
-          id: `${b.id}-giao`,
-          booking: b,
-          type: "giao",
-          time: new Date(activeLog.timestamp),
-          title: `Giao: ${b.customerName}`,
-          colorClass: EVENT_COLORS.giao,
-        });
-      } else if (isSameDay(start, day)) {
-        const t = new Date(start);
-        t.setHours(b.startTime ? parseInt(b.startTime.split(":")[0]) : 9, 0);
-        events.push({
-          id: `${b.id}-giao-default`,
-          booking: b,
-          type: "giao",
-          time: t,
-          title: `Giao (dự kiến): ${b.customerName}`,
-          colorClass: EVENT_COLORS.giao,
-        });
-      }
-
-      // Nhận
-      if (completedLog && isSameDay(new Date(completedLog.timestamp), day)) {
-        events.push({
-          id: `${b.id}-nhan`,
-          booking: b,
-          type: "nhan",
-          time: new Date(completedLog.timestamp),
-          title: `Nhận: ${b.customerName}`,
-          colorClass: EVENT_COLORS.nhan,
-        });
-      } else if (isSameDay(end, day)) {
-        const t = new Date(end);
-        t.setHours(b.endTime ? parseInt(b.endTime.split(":")[0]) : 18, 0);
-        events.push({
-          id: `${b.id}-nhan-default`,
-          booking: b,
-          type: "nhan",
-          time: t,
-          title: `Nhận (dự kiến): ${b.customerName}`,
-          colorClass: EVENT_COLORS.nhan,
-        });
-      }
-
-      // Reserved
-      if (start <= dayEnd && end >= dayStart && !isSameDay(start, day) && !isSameDay(end, day)) {
-        events.push({
-          id: `${b.id}-reserved`,
-          booking: b,
-          type: "reserved",
-          title: `Đang thuê: ${b.customerName}`,
-          colorClass: EVENT_COLORS.reserved,
-        });
-      }
-    });
-
-    events.sort((a, b) => {
-      if (a.type === "reserved" && b.type !== "reserved") return -1;
-      if (b.type === "reserved" && a.type !== "reserved") return 1;
-      if (!a.time && b.time) return 1;
-      if (!b.time && a.time) return -1;
-      return (a.time?.getTime() || 0) - (b.time?.getTime() || 0);
-    });
-
-    return events;
+  const getEventsForDay = (day: Date) => {
+    const dS = normalizeToDate(day);
+    const dE = new Date(dS); dE.setHours(23, 59, 59);
+    return bookings.flatMap(b => {
+      const s = normalizeToDate(b.startDate), e = normalizeToDate(b.endDate);
+      if (s > dE || e < dS) return [];
+      const evs = [];
+      if (isSameDay(s, day)) evs.push({ booking: b, type: 'giao', color: STATUS_CONFIG[b.status].color, time: b.startTime || "09:00" });
+      if (isSameDay(e, day)) evs.push({ booking: b, type: 'nhan', color: STATUS_CONFIG[b.status].color, time: b.endTime || "18:00" });
+      return evs;
+    }).sort((a, b) => (a.time || "00:00").localeCompare(b.time || "00:00"));
   };
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl sm:text-3xl font-bold text-foreground">Lịch thuê máy</h2>
-        <p className="text-sm sm:text-base text-muted-foreground">Xem lịch theo tháng hoặc chi tiết theo ngày</p>
-      </div>
-
-      {/* THỐNG KÊ ĐỘNG - HIỂN THỊ LUÔN TRÊN CÙNG */}
-      <Card className="border-2 border-primary/20 bg-primary/5">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-lg font-bold flex items-center gap-2">
-            <Package className="h-5 w-5 text-primary" />
-            Thống kê ngày {format(viewMode === "day" && selectedDay ? selectedDay : new Date(), "dd/MM/yyyy", { locale: vi })}
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="text-center p-5 bg-blue-50 dark:bg-blue-950/30 rounded-xl border border-blue-200 dark:border-blue-800">
-              <div className="text-4xl font-bold text-blue-600 dark:text-blue-400">
-                {stats.totalCameras}
-              </div>
-              <div className="text-sm text-muted-foreground mt-2 flex items-center justify-center gap-1">
-                <Camera className="h-4 w-4" />
-                Máy đang cho thuê
-              </div>
-            </div>
-
-            <div className="text-center p-5 bg-green-50 dark:bg-green-950/30 rounded-xl border border-green-200 dark:border-green-800">
-              <div className="text-4xl font-bold text-green-600 dark:text-green-400">
-                {stats.totalCustomers}
-              </div>
-              <div className="text-sm text-muted-foreground mt-2 flex items-center justify-center gap-1">
-                <Users className="h-4 w-4" />
-                Khách hàng đang thuê
-              </div>
-            </div>
-
-            <div className="text-center p-5 bg-purple-50 dark:bg-purple-950/30 rounded-xl border border-purple-200 dark:border-purple-800">
-              <div className="text-4xl font-bold text-purple-600 dark:text-purple-400">
-                {stats.totalBookings}
-              </div>
-              <div className="text-sm text-muted-foreground mt-2">
-                Tổng đơn đang hoạt động
-              </div>
-            </div>
+    <div className="min-h-screen bg-[#F8F9FD] md:p-8 p-4 font-sans pb-24 md:pb-8">
+      
+      {/* HEADER: Native Style */}
+      <div className="max-w-7xl mx-auto flex flex-col md:flex-row justify-between items-start md:items-center gap-6 mb-8">
+        <div>
+          <h1 className="text-3xl md:text-4xl font-black text-[#E91E63] tracking-tight">
+            {format(currentDate, "EEEE, dd/MM", { locale: vi })}
+          </h1>
+          <div className="flex items-center gap-2 mt-2">
+            <Badge className="bg-white text-black shadow-sm border-none rounded-full px-3 py-1 text-[10px] font-bold uppercase tracking-wider">
+               {viewMode === 'day' ? <Smartphone size={12} className="inline mr-1"/> : <Monitor size={12} className="inline mr-1"/>}
+               Giao diện {viewMode === 'day' ? 'Ngày' : 'Tháng'}
+            </Badge>
           </div>
-        </CardContent>
-      </Card>
-
-      <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
-        <div className="flex gap-2 flex-wrap">
-          <Button variant={viewMode === "month" ? "default" : "outline"} onClick={() => setViewMode("month")}>
-            Tháng
-          </Button>
-          <Button variant={viewMode === "day" ? "default" : "outline"} onClick={() => { setViewMode("day"); setSelectedDay(new Date()); }}>
-            Ngày
-          </Button>
         </div>
 
-        <div className="mt-2 sm:mt-0 sm:ml-auto flex items-center gap-1 flex-wrap">
-          <Button variant="outline" size="icon" onClick={() => navigateMonth("prev")}>
-            <ChevronLeft className="h-4 w-4" />
-          </Button>
-          <div className="px-3 text-center">
-            <div className="font-semibold text-sm sm:text-base">{MONTHS[currentDate.getMonth()]} {currentDate.getFullYear()}</div>
+        {/* Navigation Tabs */}
+        <div className="flex items-center bg-white/80 backdrop-blur-md p-1.5 rounded-[24px] shadow-sm border border-gray-100 w-full md:w-auto">
+          <button 
+            onClick={() => setViewMode("month")}
+            className={cn("flex-1 md:px-6 py-2.5 rounded-[20px] text-xs font-black transition-all", viewMode === "month" ? "bg-[#E91E63] text-white shadow-lg" : "text-gray-400 hover:text-gray-600")}
+          >Tháng</button>
+          <button 
+            onClick={() => setViewMode("day")}
+            className={cn("flex-1 md:px-6 py-2.5 rounded-[20px] text-xs font-black transition-all", viewMode === "day" ? "bg-[#E91E63] text-white shadow-lg" : "text-gray-400 hover:text-gray-600")}
+          >Ngày</button>
+          <div className="w-px h-4 bg-gray-200 mx-2 hidden md:block" />
+          <div className="flex gap-1 ml-auto">
+            <Button variant="ghost" size="icon" className="rounded-full" onClick={() => setCurrentDate(addDays(currentDate, viewMode === 'month' ? -30 : -1))}><ChevronLeft size={20}/></Button>
+            <Button variant="ghost" className="text-[10px] font-black uppercase px-2" onClick={() => setCurrentDate(new Date())}>Hôm nay</Button>
+            <Button variant="ghost" size="icon" className="rounded-full" onClick={() => setCurrentDate(addDays(currentDate, viewMode === 'month' ? 30 : 1))}><ChevronRight size={20}/></Button>
           </div>
-          <Button variant="outline" size="icon" onClick={() => navigateMonth("next")}>
-            <ChevronRight className="h-4 w-4" />
-          </Button>
-          <Button variant="outline" size="sm" onClick={goToToday}>Hôm nay</Button>
         </div>
       </div>
 
-      {/* MONTH VIEW */}
-      {viewMode === "month" && (
-        <Card>
-          <CardContent className="p-0 overflow-auto">
-            <div className="inline-block min-w-full">
-              {/* Header ngày trong tuần */}
-              <div className="grid grid-cols-7 gap-px bg-border">
-                {WEEKDAYS.map(d => (
-                  <div key={d} className="bg-card p-2 text-center text-xs font-medium text-muted-foreground truncate">
-                    {d}
+      {/* CONTENT AREA */}
+      <div className="max-w-7xl mx-auto">
+        
+        {viewMode === "month" ? (
+          /* MONTH VIEW (LANE VIEW) */
+          <Card className="overflow-hidden border-none shadow-2xl rounded-[40px] bg-white/90 backdrop-blur-xl animate-in fade-in zoom-in-95 duration-500">
+            <div className="grid grid-cols-7 bg-muted/20">
+              {WEEKDAYS.map(d => (
+                <div key={d} className="py-5 text-center text-[10px] font-black text-muted-foreground uppercase tracking-widest">{d}</div>
+              ))}
+            </div>
+            <div className="divide-y divide-gray-100">
+              {weeks.map((week, wi) => {
+                const ws = normalizeToDate(week[0].date), we = normalizeToDate(week[6].date);
+                const lanes = packLanes(getWeekSpans(ws, we, bookings));
+                return (
+                  <div key={wi} className="relative min-h-[120px]">
+                    <div className="grid grid-cols-7 absolute inset-0">
+                      {week.map((d, i) => (
+                        <div key={i} onClick={() => { setCurrentDate(d.date); setViewMode("day"); }} className={cn(
+                          "border-r border-gray-50 p-2 transition-colors hover:bg-gray-50/50 cursor-pointer", 
+                          !d.isCurrentMonth && "opacity-20", 
+                          isSameDay(d.date, new Date()) && "bg-pink-50/30"
+                        )}>
+                          <span className={cn(
+                            "text-[11px] font-bold w-7 h-7 flex items-center justify-center rounded-full transition-all", 
+                            isSameDay(d.date, new Date()) ? "bg-[#E91E63] text-white shadow-lg" : "text-gray-400"
+                          )}>{d.date.getDate()}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="relative pt-10 pb-2 px-1">
+                      <div className="relative" style={{ height: Math.max(lanes.length * 22 + 5, 50) }}>
+                        {lanes.map((lane, li) => lane.map((ev: any) => (
+                          <BookingSpan key={ev.booking.id + li} ev={ev} lane={li} onClick={setSelectedBooking} />
+                        )))}
+                      </div>
+                    </div>
                   </div>
-                ))}
-              </div>
-
-              {/* Các tuần */}
-              <div className="grid gap-px" style={{ gridTemplateColumns: 'repeat(7, 1fr)' }}>
-                {calendarDays.map((day, i) => {
-                  const bookingsOfDay = bookings.filter(b =>
-                    isSameDay(normalizeToDate(b.startDate), day.date) ||
-                    isSameDay(normalizeToDate(b.endDate), day.date) ||
-                    (normalizeToDate(b.startDate) < day.date && normalizeToDate(b.endDate) > day.date)
-                  );
-
-                  return (
-                    <div
-                      key={i}
-                      onClick={() => openDay(day.date)}
-                      className={cn(
-                        "relative flex flex-col items-start p-2 bg-card cursor-pointer hover:bg-muted/50 transition",
-                        !day.isCurrentMonth && "bg-muted/20 text-muted-foreground"
-                      )}
-                      style={{ aspectRatio: '1 / 1' }} // giữ vuông
-                    >
-                      {/* Ngày + badge */}
-                      <div className="flex items-center justify-between w-full mb-1">
-                        <span className={cn("text-sm font-medium", isSameDay(day.date, new Date()) && "text-primary font-bold")}>
-                          {day.date.getDate()}
-                        </span>
-                        {isSameDay(day.date, new Date()) && <Badge className="h-5 text-xs">Hôm nay</Badge>}
-                      </div>
-
-                      {/* Bookings */}
-                      <div className="flex flex-col gap-1 w-full overflow-hidden">
-                        {bookingsOfDay.slice(0, 3).map((b, idx) => (
-                          <div
-                            key={b.id + idx}
-                            onClick={(e) => { e.stopPropagation(); setSelectedBooking(b); }}
-                            className={cn("px-1 py-0.5 rounded text-white text-xs truncate shadow-sm cursor-pointer w-full", STATUS_COLORS[b.status])}
-                            title={`${b.customerName} — ${b.cameraName}`}
-                          >
-                            {b.customerName}
-                          </div>
-                        ))}
-                        {bookingsOfDay.length > 3 && (
-                          <div className="text-xs text-muted-foreground truncate">
-                            +{bookingsOfDay.length - 3} khác
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+                );
+              })}
             </div>
-          </CardContent>
-        </Card>
-
-      )}
-
-      {viewMode === "day" && (
-        <Card className="border shadow-sm">
-          <CardHeader className="pb-3">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-              <div>
-                <CardTitle className="text-xl sm:text-2xl font-bold">
-                  {format(activeDay, "EEEE, dd/MM/yyyy", { locale: vi })}
-                </CardTitle>
-                <p className="text-sm text-muted-foreground mt-1">
-                  {MONTHS[activeDay.getMonth()]} {activeDay.getFullYear()}
-                </p>
+          </Card>
+        ) : (
+          /* DAY VIEW (TIMELINE) */
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
+            <Card className="lg:col-span-8 border-none shadow-2xl rounded-[40px] bg-white/90 backdrop-blur-xl overflow-hidden flex flex-col h-[650px]">
+              <div className="p-6 border-b flex justify-between items-center bg-white/50">
+                  <h3 className="font-black text-xs uppercase tracking-widest flex items-center gap-2"><Clock size={18} className="text-[#E91E63]"/> Trục thời gian Live</h3>
+                  <Badge variant="outline" className="rounded-full text-[10px] border-green-500 text-green-500 font-bold">Live</Badge>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <Button variant="outline" size="sm" onClick={() => setSelectedDay(d => { const prev = new Date(d || new Date()); prev.setDate(prev.getDate() - 1); return prev; })}>
-                  <ChevronLeft className="h-4 w-4" />
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => setSelectedDay(d => { const next = new Date(d || new Date()); next.setDate(next.getDate() + 1); return next; })}>
-                  <ChevronRight className="h-4 w-4" />
-                </Button>
-                <Button variant="default" size="sm" onClick={() => setSelectedDay(new Date())}>
-                  Hôm nay
-                </Button>
-              </div>
-            </div>
-          </CardHeader>
-
-          <CardContent className="pt-4">
-            <div className="overflow-auto max-h-[calc(10*3rem)]">
-              <div
-                ref={timelineRef}
-                className="w-full grid grid-cols-[60px_1fr] max-h-[70vh] sm:max-h-[80vh] border rounded-lg bg-card/50 scrollbar-thin scrollbar-thumb-muted"
-              >
-                {/* Cột giờ: 7h → 22h */}
-                <div className="sticky top-0 z-10 bg-card border-r">
-                  {displayHours.map((h) => (
-                    <div
-                      key={h}
-                      className={cn(
-                        "h-12 flex items-center justify-end pr-3 text-sm font-medium border-b relative",
-                        h === currentHour && "bg-primary/10 text-primary font-bold"
-                      )}
-                    >
-                      {String(h).padStart(2, "0")}:00
-                      {h === currentHour && <div className="absolute left-0 top-0 bottom-0 w-1 bg-primary" />}
-                    </div>
-                  ))}
-                </div>
-
-                {/* Cột sự kiện */}
-                <div className="relative flex flex-col">
-                  {displayHours.map((h) => {
-                    const hourEvents = getEventsForDay(activeDay).filter(
-                      (e) => e.time && e.time.getHours() === h
-                    );
-                    return (
-                      <div key={h} className="h-12 border-b border-muted/20 flex items-center gap-1 px-1 sm:px-2">
-                        {hourEvents.length === 0 ? (
-                          <div className="text-xs text-muted-foreground/50 truncate">—</div>
-                        ) : (
-                          hourEvents.map((ev) => (
-                            <div
-                              key={ev.id}
-                              onClick={() => setSelectedBooking(ev.booking)}
-                              className={cn(
-                                "px-2 py-1 rounded-md text-white text-xs font-medium cursor-pointer shadow-md transition-all hover:scale-105 whitespace-nowrap truncate",
-                                ev.colorClass
-                              )}
-                              title={`${ev.title} • ${ev.time ? format(ev.time, "HH:mm") : "Cả ngày"} • Thuê: ${ev.booking.startTime || "--:--"
-                                } - ${ev.booking.endTime || "--:--"}`}
-                            >
-                              <div className="flex items-center gap-1 truncate">
-                                <Camera className="h-3 w-3 flex-shrink-0" />
-                                <span className="truncate">{ev.booking.cameraName}</span>
+              <div className="flex-1 overflow-y-auto p-4 md:p-8 no-scrollbar">
+                  {HOURS.map(h => {
+                      const isCurrent = new Date().getHours() === h && isSameDay(currentDate, new Date());
+                      const dayEvents = getEventsForDay(currentDate).filter(e => parseInt(e.time?.split(":")[0] || "0") === h);
+                      return (
+                          <div key={h} ref={el => hourRefs.current[h] = el} className={cn("flex gap-6 min-h-[80px] rounded-3xl p-2 transition-all", isCurrent && "bg-pink-50/50")}>
+                              <div className="flex flex-col items-center w-12 pt-1">
+                                  <span className={cn("text-xs font-black", isCurrent ? "text-[#E91E63]" : "text-gray-300")}>{h}:00</span>
+                                  {isCurrent && <div className="w-1.5 h-1.5 bg-[#E91E63] rounded-full mt-1 animate-pulse" />}
                               </div>
-                              <div className="text-xs opacity-90 mt-0.5 truncate">
-                                {ev.title.split(":")[0]} • {ev.time ? format(ev.time, "HH:mm") : "Cả ngày"}
+                              <div className="flex-1 border-t border-gray-100 pt-3 flex flex-wrap gap-3">
+                                  {dayEvents.map((ev: any, idx) => (
+                                      <div key={idx} onClick={() => setSelectedBooking(ev.booking)} className={cn("px-5 py-3 rounded-[24px] text-white text-[10px] font-black shadow-lg cursor-pointer hover:scale-105 active:scale-95 transition-all flex items-center gap-2", ev.color)}>
+                                          <Camera size={14}/> {ev.booking.cameraName} - {ev.booking.customerName}
+                                      </div>
+                                  ))}
                               </div>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                    );
+                          </div>
+                      );
                   })}
-                </div>
-
               </div>
-            </div>
+            </Card>
 
-            {/* Danh sách sự kiện */}
-            <div className="mt-4 sm:mt-8">
-              <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
-                <List className="h-5 w-5" />
-                Sự kiện trong ngày
-              </h3>
-              {getEventsForDay(activeDay).length === 0 ? (
-                <div className="text-center py-8 text-muted-foreground">
-                  <CalendarIcon className="h-12 w-12 mx-auto mb-3 opacity-30" />
-                  <p>Không có lịch giao/nhận nào hôm nay.</p>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {getEventsForDay(activeDay).map((ev) => (
-                    <div key={ev.id} className="flex flex-col sm:flex-row sm:items-center justify-between p-3 sm:p-4 border rounded-lg hover:border-primary/50 transition bg-card shadow-sm gap-2 sm:gap-0">
-                      <div className="flex-1">
-                        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 sm:gap-3">
-                          <div className={cn("w-3 h-3 rounded-full", ev.colorClass)} />
-                          <div className="font-semibold text-foreground truncate">{ev.title}</div>
-                          <Badge variant="outline" className="ml-2 truncate">{ev.booking.cameraName}</Badge>
-                        </div>
-                        <div className="text-sm text-muted-foreground mt-1 ml-0 sm:ml-6 truncate">
-                          {ev.time ? (
-                            <span className="font-medium text-primary">{format(ev.time, "HH:mm")}</span>
-                          ) : "Cả ngày"} • {ev.booking.customerName}
+            <div className="lg:col-span-4 space-y-6">
+               <h3 className="font-black text-xs uppercase tracking-[0.2em] text-gray-400 px-4">Sự kiện trong ngày</h3>
+               <div className="space-y-4">
+                 {getEventsForDay(currentDate).length === 0 ? (
+                    <div className="bg-white rounded-[35px] p-12 text-center border-2 border-dashed border-gray-100 opacity-50">
+                      <p className="font-bold text-xs">Trống lịch trình</p>
+                    </div>
+                 ) : (
+                    getEventsForDay(currentDate).map((ev: any, i) => (
+                      <div key={i} onClick={() => setSelectedBooking(ev.booking)} className="bg-white p-5 rounded-[30px] shadow-lg border-l-[8px] hover:shadow-2xl transition-all cursor-pointer group" style={{ borderLeftColor: STATUS_CONFIG[ev.booking.status].color.split('[')[1].split(']')[0] }}>
+                         <div className="flex justify-between items-center mb-3">
+                           <Badge className={cn("text-[8px] font-black uppercase rounded-full px-3", ev.color)}>{ev.type}</Badge>
+                           <span className="text-[10px] font-bold text-gray-400">{ev.time}</span>
+                         </div>
+                         <h4 className="font-black text-[15px]">{ev.booking.customerName}</h4>
+                         <p className="text-[11px] font-bold text-muted-foreground flex items-center gap-2 mt-1"><Camera size={12} className="text-blue-500"/> {ev.booking.cameraName}</p>
+                         <div className="mt-3 pt-3 border-t border-gray-50 flex justify-between items-center">
+                            <span className="text-[9px] font-black text-gray-300 uppercase">Máy:</span>
+                            <span className={cn("text-[10px] font-black", STATUS_CONFIG[ev.booking.status].text)}>
+                              {STATUS_CONFIG[ev.booking.status].deviceStatus}
+                            </span>
+                         </div>
+                      </div>
+                    ))
+                 )}
+               </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+          {/* MODAL CHI TIẾT: Mobile Native Style */}
+          <Dialog open={!!selectedBooking} onOpenChange={() => setSelectedBooking(null)}>
+            <DialogContent className="sm:max-w-[450px] rounded-[40px] border-none p-0 overflow-hidden shadow-2xl">
+              {selectedBooking && (
+                <div className="flex flex-col bg-white">
+                  <div className={cn("h-32 p-8 text-white flex flex-col justify-end", STATUS_CONFIG[selectedBooking.status].color)}>
+                    <p className="text-[10px] font-black uppercase tracking-widest opacity-80">Chi tiết đơn thuê</p>
+                    <h2 className="text-2xl font-black truncate">{selectedBooking.cameraName}</h2>
+                  </div>
+                  
+                  <div className="p-8 space-y-6 max-h-[70vh] overflow-y-auto no-scrollbar">
+                    {/* Trạng thái máy */}
+                    <div className="flex items-center justify-between bg-gray-50 p-4 rounded-[24px]">
+                      <div>
+                        <p className="text-[9px] font-black text-gray-400 uppercase tracking-tighter">Trạng thái thiết bị</p>
+                        <p className={cn("text-sm font-black mt-1", STATUS_CONFIG[selectedBooking.status].text)}>
+                          {STATUS_CONFIG[selectedBooking.status].deviceStatus}
+                        </p>
+                      </div>
+                      <div className={cn("w-10 h-10 rounded-full flex items-center justify-center bg-white shadow-sm", STATUS_CONFIG[selectedBooking.status].text)}>
+                        <Camera size={20}/>
+                      </div>
+                    </div>
+
+                    {/* Quick Status Update */}
+                    <div className="space-y-3">
+                      <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest px-1">Cập nhật nhanh đơn hàng</p>
+                      <div className="grid grid-cols-2 gap-2">
+                        {(Object.keys(STATUS_CONFIG) as BookingStatus[]).map(key => (
+                          <button
+                            key={key}
+                            onClick={() => handleUpdateStatus(selectedBooking.id, key)}
+                            className={cn(
+                              "py-3 rounded-[20px] text-[10px] font-black transition-all border-2 flex flex-col items-center gap-1",
+                              selectedBooking.status === key
+                                ? `${STATUS_CONFIG[key].color} text-white border-transparent shadow-lg scale-105`
+                                : "bg-white text-gray-400 border-gray-100 hover:border-pink-200"
+                            )}
+                          >
+                            {selectedBooking.status === key && <CheckCircle2 size={12}/>}
+                            {STATUS_CONFIG[key].label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Customer Info */}
+                    <div className="bg-gray-50 p-5 rounded-[30px] space-y-4">
+                      <div className="flex items-center gap-4">
+                        <div className="w-10 h-10 rounded-2xl bg-white text-[#E91E63] flex items-center justify-center shadow-sm"><User size={20}/></div>
+                        <div>
+                          <p className="text-[13px] font-black">{selectedBooking.customerName}</p>
+                          <p className="text-[11px] font-bold text-gray-400">{selectedBooking.customerPhone || "Chưa có SĐT"}</p>
+                                   {/* CHÈN ĐOẠN HIỂN THỊ EMAIL DƯỚI ĐÂY */}
+                                       <p className="text-[13px] font-medium text-gray-500 mt-1 flex items-center gap-1">
+                                         <svg xmlns="http://www.w3.org/2000/svg" size={12} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-3 h-3 text-gray-400"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+                                         {selectedBooking.customerEmail || "Chưa có email/insta"}
+                                       </p>
                         </div>
                       </div>
-                      <Button size="sm" variant="default" onClick={() => setSelectedBooking(ev.booking)}>
-                        Xem chi tiết
-                      </Button>
+                      
+                      <div className="flex items-center gap-4">
+                        <div className="w-10 h-10 rounded-2xl bg-white text-orange-500 flex items-center justify-center shadow-sm"><CalendarIcon size={20}/></div>
+                        <div className="flex-1 space-y-1">
+                          <div className="flex items-center gap-2">
+                            <p className="text-sm font-semibold">
+                              {format(normalizeToDate(selectedBooking.startDate), "dd/MM")} - {format(normalizeToDate(selectedBooking.endDate), "dd/MM/yyyy")}
+                            </p>
+                            <span className="text-[10px] px-1.5 py-0.5 bg-secondary text-secondary-foreground rounded-full font-medium">
+                              {differenceInDays(normalizeToDate(selectedBooking.endDate), normalizeToDate(selectedBooking.startDate)) + 1} ngày
+                            </span>
+                          </div>
+                          <p className="text-xs text-muted-foreground flex items-center gap-3">
+                            <span>Nhận: <span className="font-medium text-foreground">{selectedBooking.startTime || "--:--"}</span></span>
+                            <span className="text-gray-300">|</span>
+                            <span>Trả: <span className="font-medium text-foreground">{selectedBooking.endTime || "--:--"}</span></span>
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* HIỂN THỊ GHI CHÚ (biến notes từ booking) */}
+                      {selectedBooking.notes && (
+                        <div className="flex items-start gap-4 pt-3 border-t border-gray-200/50">
+                          <div className="w-10 h-10 rounded-2xl bg-white text-blue-500 flex items-center justify-center shadow-sm shrink-0">
+                            <Smartphone size={20}/>
+                          </div>
+                          <div className="flex-1">
+                            <p className="text-[9px] font-black text-gray-400 uppercase tracking-tighter">Ghi chú từ khách hàng</p>
+                            <p className="text-[12px] font-medium text-gray-600 mt-1 leading-relaxed italic">
+                              "{selectedBooking.notes}"
+                            </p>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                  ))}
+
+                    <div className="flex justify-between items-end pt-4 border-t border-gray-100">
+                      <div className="space-y-1">
+                        <p className="text-[9px] font-black text-gray-400 uppercase">Tổng thanh toán</p>
+                        <p className="text-2xl font-black text-[#E91E63]">{(selectedBooking.totalAmount || 0).toLocaleString()}đ</p>
+                      </div>
+                      <Button onClick={() => setSelectedBooking(null)} className="rounded-full px-8 py-6 font-black bg-black text-white hover:bg-gray-800 transition-all">ĐÓNG</Button>
+                    </div>
+                  </div>
                 </div>
               )}
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* DIALOG CHI TIẾT */}
-      <Dialog open={!!selectedBooking} onOpenChange={() => setSelectedBooking(null)}>
-        <DialogContent className="w-full max-w-flex sm:max-w-lg max-h-[80vh] sm:max-h-[90vh] overflow-auto p-4">
-          <DialogHeader>
-            <DialogTitle>Chi tiết đơn thuê</DialogTitle>
-            <DialogDescription>Thông tin đầy đủ về đơn đặt</DialogDescription>
-          </DialogHeader>
-          {selectedBooking && (
-            <div className="space-y-4 text-sm">
-              <div className="flex items-center justify-between">
-                <Badge className={cn("text-white", STATUS_COLORS[selectedBooking.status])}>
-                  {selectedBooking.status === "pending"
-                    ? "Chờ xác nhận"
-                    : selectedBooking.status === "confirmed"
-                      ? "Đã xác nhận"
-                      : selectedBooking.status === "active"
-                        ? "Đang thuê"
-                        : selectedBooking.status === "completed"
-                          ? "Hoàn thành"
-                          : selectedBooking.status === "overtime"
-                            ? "Quá hạn"
-                            : selectedBooking.status === "cancelled"
-                              ? "Đã hủy"
-                              : selectedBooking.status}
-                </Badge>
-                <span className="text-muted-foreground">#{selectedBooking.id.slice(0, 8)}</span>
-              </div>
-
-              <div className="space-y-3">
-                <div className="flex items-center gap-2">
-                  <User className="h-4 w-4 text-muted-foreground" />
-                  <div>
-                    <p className="font-medium">{selectedBooking.customerName}</p>
-                    {selectedBooking.customerEmail && (
-                      <p className="text-muted-foreground">{selectedBooking.customerEmail}</p>
-                    )}
-                  </div>
-                </div>
-
-                {selectedBooking.customerPhone && (
-                  <div className="flex items-center gap-2">
-                    <Phone className="h-4 w-4 text-muted-foreground" />
-                    <span>{selectedBooking.customerPhone}</span>
-                  </div>
-                )}
-
-                <div className="flex items-center gap-2">
-                  <Camera className="h-4 w-4 text-muted-foreground" />
-                  <span className="font-medium">{selectedBooking.cameraName}</span>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <CalendarIcon className="h-4 w-4 text-muted-foreground" />
-                  <div>
-                    <p>
-                      {format(normalizeToDate(selectedBooking.startDate), "dd/MM/yyyy")} →{" "}
-                      {format(normalizeToDate(selectedBooking.endDate), "dd/MM/yyyy")}
-                    </p>
-                    <p className="text-muted-foreground">
-                      {differenceInDays(
-                        normalizeToDate(selectedBooking.endDate),
-                        normalizeToDate(selectedBooking.startDate)
-                      ) + 1}{" "}
-                      ngày
-                    </p>
-                    {(selectedBooking.startTime || selectedBooking.endTime) && (
-                      <p className="text-muted-foreground">
-                        Nhận: <b>{selectedBooking.startTime || "--:--"}</b> | Trả: <b>{selectedBooking.endTime || "--:--"}</b>
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                <div className="border-t pt-2">
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Đơn giá:</span>
-                    <span>{(selectedBooking.dailyRate || 0).toLocaleString("vi-VN")}đ/ngày</span>
-                  </div>
-                  <div className="flex justify-between font-bold text-lg">
-                    <span>Tổng:</span>
-                    <span className="text-primary">{(selectedBooking.totalAmount || 0).toLocaleString("vi-VN")}đ</span>
-                  </div>
-                </div>
-
-                {selectedBooking.notes && (
-                  <div className="border-t pt-2">
-                    <p className="text-muted-foreground font-medium">Ghi chú:</p>
-                    <p className="italic">{selectedBooking.notes}</p>
-                  </div>
-                )}
-
-                {selectedBooking.__logs && selectedBooking.__logs.length > 0 && (
-                  <div className="border-t pt-2">
-                    <p className="font-medium mb-2">Lịch sử trạng thái:</p>
-                    <div className="space-y-1 text-xs">
-                      {selectedBooking.__logs.map((log) => {
-                        const date = new Date(log.timestamp);
-                        return (
-                          <div key={log.id || log.timestamp} className="flex justify-between">
-                            <span
-                              className={cn(
-                                "font-medium",
-                                log.status === "pending" && "text-yellow-600",
-                                log.status === "confirmed" && "text-blue-600",
-                                log.status === "active" && "text-green-600",
-                                log.status === "completed" && "text-gray-600",
-                                log.status === "overtime" && "text-orange-600",
-                                log.status === "cancelled" && "text-red-600"
-                              )}
-                            >
-                              {log.status === "pending"
-                                ? "Chờ"
-                                : log.status === "confirmed"
-                                  ? "Xác nhận"
-                                  : log.status === "active"
-                                    ? "Đang thuê"
-                                    : log.status === "completed"
-                                      ? "Hoàn thành"
-                                      : log.status === "overtime"
-                                        ? "Quá hạn"
-                                        : log.status === "cancelled"
-                                          ? "Hủy"
-                                          : log.status}
-                            </span>
-                            <span className="text-muted-foreground">
-                              {isNaN(date.getTime()) ? "—" : format(date, "HH:mm dd/MM")}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
-
+            </DialogContent>
+          </Dialog>
     </div>
   );
 }
