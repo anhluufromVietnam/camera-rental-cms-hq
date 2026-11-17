@@ -33,6 +33,7 @@ import { Plus, Edit, Trash2, Package, X, Camera } from "lucide-react"
 import { useToast } from "@/hooks/use-toast"
 import { database } from "@/lib/firebase"
 import { ref, push, set, get, remove, update, onValue } from "firebase/database"
+import { getMainBranchId, isMainBranchRecord } from "@/lib/branch"
 
 interface Camera {
   id: string
@@ -50,6 +51,7 @@ interface Camera {
   specifications: string
   status: "active" | "maintenance" | "retired"
   images?: string[]
+  branchId?: string | null
 }
 
 const CAMERA_CATEGORIES = [
@@ -84,19 +86,25 @@ export function CameraManagement() {
   const [editingCamera, setEditingCamera] = useState<Camera | null>(null)
   const [searchTerm, setSearchTerm] = useState("")
   const [selectedRates, setSelectedRates] = useState<Record<string, string>>({})
+  const [mainBranchId, setMainBranchId] = useState<string | null>(null)
   const { toast } = useToast()
 
   // Load cameras
   useEffect(() => {
+    getMainBranchId(database).then((id) => setMainBranchId(id))
     const camerasRef = ref(database, "cameras")
-    const unsubscribe = onValue(camerasRef, (snapshot) => {
+    const unsubscribe = onValue(camerasRef, async (snapshot) => {
       if (snapshot.exists()) {
         const data = snapshot.val()
-        const list: Camera[] = Object.entries(data).map(([id, cam]: [string, any]) => ({
-          id,
-          ...cam,
-          images: cam.images || [],
-        }))
+        const mainId = await getMainBranchId(database)
+        setMainBranchId(mainId)
+        const list: Camera[] = Object.entries(data)
+          .map(([id, cam]: [string, any]) => ({
+            id,
+            ...cam,
+            images: cam.images || [],
+          }))
+          .filter((c: Camera) => isMainBranchRecord(c, mainId))
         setCameras(list)
       } else {
         setCameras([])
@@ -120,8 +128,10 @@ export function CameraManagement() {
 
   const handleAddCamera = async (data: Omit<Camera, "id">) => {
     try {
+      const branchId = mainBranchId ?? (await getMainBranchId(database))
       const newRef = push(ref(database, "cameras"))
-      await set(newRef, data)
+      await set(newRef, { ...data, branchId })
+
       toast({ title: "Thành công", description: "Đã thêm máy ảnh" })
       setIsAddDialogOpen(false)
     } catch (error) {
@@ -132,7 +142,8 @@ export function CameraManagement() {
   const handleEditCamera = async (data: Omit<Camera, "id">) => {
     if (!editingCamera) return
     try {
-      await update(ref(database, `cameras/${editingCamera.id}`), data)
+      const branchId = mainBranchId ?? (await getMainBranchId(database))
+      await update(ref(database, `cameras/${editingCamera.id}`), { ...data, branchId })
       toast({ title: "Thành công", description: "Đã cập nhật" })
       setEditingCamera(null)
     } catch (error) {

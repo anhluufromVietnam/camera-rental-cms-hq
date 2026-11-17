@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo } from "react"
 import { ref, onValue, update, remove, get } from "firebase/database"
 import { db } from "@/firebase.config"
+import { getMainBranchId, isMainBranchRecord } from "@/lib/branch"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -62,6 +63,7 @@ interface Booking {
   createdAt: string
   adminNotes?: string | null
   depositMethod: string
+  branchId?: string | null
 }
 
 const STATUS_CONFIG = {
@@ -92,9 +94,12 @@ export function OrderManagement() {
 
   useEffect(() => {
     const bookingsRef = ref(db, "bookings")
-    return onValue(bookingsRef, (snap) => {
+    return onValue(bookingsRef, async (snap) => {
       if (snap.exists()) {
-        const list: Booking[] = Object.entries(snap.val()).map(([id, v]) => ({ id, ...(v as any) }))
+        const mainBranchId = await getMainBranchId(db)
+        const list: Booking[] = Object.entries(snap.val())
+          .map(([id, v]) => ({ id, ...(v as any) }))
+          .filter((b: Booking) => isMainBranchRecord(b, mainBranchId))
         setBookings(list)
       } else setBookings([])
       setLoading(false)
