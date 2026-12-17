@@ -11,6 +11,7 @@ const firebaseConfig = {
   storageBucket: "nchupchoet.firebasestorage.app",
   messagingSenderId: "535764584365",
   appId: "1:535764584365:web:b1957fa4f4fc9f5ba04324",
+  databaseURL: "https://nchupchoet-default-rtdb.firebaseio.com",
   measurementId: "G-G0RNP4W8CN"
 };
 

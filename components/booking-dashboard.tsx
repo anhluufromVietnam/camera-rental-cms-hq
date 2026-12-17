@@ -12,6 +12,7 @@ import {
 import { Package } from "lucide-react"
 
 import { db } from "@/firebase.config"
+import { getMainBranchId, isMainBranchRecord } from "@/lib/branch"
 import { ref, onValue } from "firebase/database"
 
 /* ================= SAFE HELPERS ================= */
@@ -41,6 +42,7 @@ interface Booking {
   totalAmount: number
   status: string
   createdAt: string
+  branchId?: string | null
 }
 
 /* ================= STATUS ================= */
@@ -78,7 +80,7 @@ export function BookingDashboard() {
   useEffect(() => {
     const bookingsRef = ref(db, "bookings")
 
-    return onValue(bookingsRef, (snap) => {
+    return onValue(bookingsRef, async (snap) => {
       try {
         if (!snap.exists()) {
           setBookings([])
@@ -86,20 +88,23 @@ export function BookingDashboard() {
           return
         }
 
-        const list: Booking[] = Object.entries(snap.val()).map(
-          ([id, v]: [string, any]) => ({
-            id,
-            customerName: v?.customerName ?? "Ẩn danh",
-            customerEmail: v?.customerEmail ?? "",
-            customerPhone: v?.customerPhone ?? "",
-            cameraName: v?.cameraName ?? "Không rõ",
-            startDate: v?.startDate ?? "",
-            endDate: v?.endDate ?? "",
-            totalAmount: safeNum(v?.totalAmount),
-            status: v?.status ?? "pending",
-            createdAt: v?.createdAt ?? new Date().toISOString(),
-          })
-        )
+        const mainBranchId = await getMainBranchId(db)
+        const list: Booking[] = Object.entries(snap.val())
+          .map(
+            ([id, v]: [string, any]) => ({
+              id,
+              customerName: v?.customerName ?? "Ẩn danh",
+              customerEmail: v?.customerEmail ?? "",
+              customerPhone: v?.customerPhone ?? "",
+              cameraName: v?.cameraName ?? "Không rõ",
+              startDate: v?.startDate ?? "",
+              endDate: v?.endDate ?? "",
+              totalAmount: safeNum(v?.totalAmount),
+              status: v?.status ?? "pending",
+              createdAt: v?.createdAt ?? new Date().toISOString(),
+            })
+          )
+          .filter((b: Booking) => isMainBranchRecord(b, mainBranchId))
 
         setBookings(list)
         setLoading(false)

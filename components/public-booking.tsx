@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react"
 import { get, ref, onValue, push } from "firebase/database"
 import { db } from "@/firebase.config"
+import { getMainBranchId, isMainBranchRecord } from "@/lib/branch"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -37,6 +38,7 @@ interface CameraType {
   specifications: string
   status: "active" | "maintenance" | "retired"
   images?: string[]
+  branchId?: string | null
 }
 
 interface BookingForm {
@@ -132,15 +134,16 @@ export function PublicBooking() {
   useEffect(() => {
     const camerasRef = ref(db, "cameras")
 
-    const unsubscribe = onValue(camerasRef, (snapshot) => {
+    const unsubscribe = onValue(camerasRef, async (snapshot) => {
       const camerasData = snapshot.exists() ? snapshot.val() : {}
+      const mainBranchId = await getMainBranchId(db)
 
       const cameraList = Object.entries(camerasData)
         .map(([id, camValue]) => {
           const cam = camValue as Omit<CameraType, "id">
           return { id, ...cam }
         })
-        .filter((c) => c.status === "active" && c.available === 1)
+        .filter((c) => isMainBranchRecord(c, mainBranchId) && c.status === "active" && c.available === 1)
 
       setCameras(cameraList)
     })
@@ -151,12 +154,14 @@ export function PublicBooking() {
   useEffect(() => {
     const bookingsRef = ref(db, "bookings")
 
-    const unsubscribe = onValue(bookingsRef, (snapshot) => {
+    const unsubscribe = onValue(bookingsRef, async (snapshot) => {
       const bookingsData = snapshot.exists() ? snapshot.val() : {}
+      const mainBranchId = await getMainBranchId(db)
       const bookedMap: Record<string, BookedPeriod[]> = {}
 
       Object.values(bookingsData).forEach((b: any) => {
         if (!b || !["pending", "confirmed", "active", "overtime"].includes(b.status)) return
+        if (!isMainBranchRecord(b, mainBranchId)) return
         if (!b.startDate || !b.endDate) return // Skip invalid
 
         const cameraId = b.cameraId
@@ -309,6 +314,7 @@ export function PublicBooking() {
       const pricing = getPricingInfo(); // Lấy thông tin giá mới nhất
 
     try {
+      const branchId = await getMainBranchId(db)
       const newBooking = {
         customerName: bookingForm.customerName,
         customerEmail: bookingForm.customerEmail,
@@ -325,6 +331,7 @@ export function PublicBooking() {
                 priceLabel: pricing.label, // (Tùy chọn)
         status: "pending",
         createdAt: new Date().toISOString(),
+        branchId,
         notes: bookingForm.notes,
         depositMethod: bookingForm.depositMethod
       }

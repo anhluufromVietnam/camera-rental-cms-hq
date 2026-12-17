@@ -3,6 +3,7 @@
 import { useRef, useEffect, useMemo, useState } from "react";
 import { ref, onValue, update, push, serverTimestamp } from "firebase/database";
 import { db } from "@/firebase.config";
+import { getMainBranchId, isMainBranchRecord } from "@/lib/branch";
 
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -48,6 +49,7 @@ interface Booking {
   totalAmount?: number;
   status: BookingStatus;
   notes?: string;
+  branchId?: string | null;
 }
 
 interface WeekSpanEvent {
@@ -149,9 +151,12 @@ export function CalendarView() {
   const hourRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
   useEffect(() => {
-    return onValue(ref(db, "bookings"), snap => {
+    return onValue(ref(db, "bookings"), async snap => {
       if (!snap.exists()) return setBookings([]);
-      const list = Object.entries(snap.val()).map(([id, v]: any) => ({ id, ...v }));
+      const mainBranchId = await getMainBranchId(db);
+      const list = Object.entries(snap.val())
+        .map(([id, v]: any) => ({ id, ...v }))
+        .filter((b: Booking) => isMainBranchRecord(b, mainBranchId));
       setBookings(list);
     });
   }, []);
